@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::cas::parser::parse_expr;
 use crate::cas::simplify::{cancel, expand, simplify};
-use crate::engines::logic::{BoolExpr, parse_bool, sat_solve};
+use crate::engines::logic::{BoolExpr, parse_bool, sat_solve_checked};
 use crate::formal::real_alg::run_prove_inequality;
 use crate::formal::smt_lra::{LraOutcome, SmtFormula, format_model, parse_smt_formula, smt_check_sat};
 use crate::lean::kernel::{LeanEnv, LocalCtx};
@@ -672,8 +672,8 @@ impl ProofState {
                         conj = BoolExpr::And(Box::new(hb), Box::new(conj));
                     }
                 }
-                match sat_solve(&conj) {
-                    None => Ok(Some(format!("{head}: proved by Pure-Rust DPLL SAT refutation"))),
+                match sat_solve_checked(&conj)? {
+                    None => Ok(Some(format!("{head}: proved by Pure-Rust CDCL SAT refutation"))),
                     Some(cex) => Err(MathError::Eval(format!(
                         "Tactic '{head}' failed! Boolean counterexample: {cex:?}"
                     ))),
@@ -688,8 +688,10 @@ impl ProofState {
                     .replace(" ∨ ", " || ")
                     .replace(" → ", " -> ");
                 let res = crate::formal::smt_bv::run_smt_bv(&json!({ "bit_width": width, "theorem": goal_s, "prove": true }))?;
-                if res["valid"].as_bool().unwrap_or(false) {
-                    Ok(Some(format!("bv_decide (width={width}): proved by exact bit-blasted SAT")))
+                if res["status"].as_str() == Some("UNKNOWN") {
+                    Err(MathError::Safety("Tactic 'bv_decide' timed out without deciding goal.".into()))
+                } else if res["valid"].as_bool().unwrap_or(false) {
+                    Ok(Some(format!("bv_decide (width={width}): proved by exact DAG+CDCL SAT")))
                 } else {
                     Err(MathError::Eval(format!("Tactic 'bv_decide' refuted goal! Counterexample: {}", res["counterexample"])))
                 }

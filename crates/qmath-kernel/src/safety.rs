@@ -1,6 +1,56 @@
 //! Safety guards, complexity bounds, and unified error types for the Rust math kernel.
 
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
 use thiserror::Error;
+
+thread_local! {
+    static CALL_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// RAII guard restoring the previous thread-local cooperative call deadline on drop.
+pub struct CallDeadlineGuard {
+    prev: Option<Instant>,
+}
+
+impl Drop for CallDeadlineGuard {
+    fn drop(&mut self) {
+        CALL_DEADLINE.with(|c| c.set(self.prev));
+    }
+}
+
+/// Install a cooperative call deadline, keeping the earlier deadline if nested.
+pub fn enter_deadline(timeout: Duration) -> CallDeadlineGuard {
+    let target = Instant::now() + timeout;
+    let prev = CALL_DEADLINE.with(|c| {
+        let old = c.get();
+        let next = match old {
+            Some(existing) if existing < target => existing,
+            _ => target,
+        };
+        c.set(Some(next));
+        old
+    });
+    CallDeadlineGuard { prev }
+}
+
+/// Return the currently active cooperative call deadline, if any.
+pub fn current_deadline() -> Option<Instant> {
+    CALL_DEADLINE.with(Cell::get)
+}
+
+/// Fail cleanly with `MathError::Safety` if the active cooperative deadline has expired.
+pub fn check_deadline(context: &str) -> MathResult<()> {
+    if let Some(deadline) = current_deadline()
+        && Instant::now() >= deadline
+    {
+        return Err(MathError::Safety(format!(
+            "Execution timed out in {context}."
+        )));
+    }
+    Ok(())
+}
 
 pub const MAX_EXPRESSION_LENGTH: usize = 16_384;
 pub const MAX_AST_DEPTH: usize = 128;

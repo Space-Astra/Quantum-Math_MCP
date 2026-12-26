@@ -13,7 +13,8 @@ pub mod session;
 pub mod wolfram;
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use num_complex::Complex64;
 use serde_json::{Value, json};
@@ -49,6 +50,8 @@ use crate::wolfram::eval::eval_wolfram_query;
 
 pub const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+static DEFAULT_TOOL_TIMEOUT_MS: OnceLock<u64> = OnceLock::new();
+
 /// Central thread-safe Rust Mathematical Computation Kernel.
 pub struct QuantumMathKernel {
     pub sessions: SessionManager,
@@ -77,6 +80,18 @@ impl QuantumMathKernel {
     /// Unified tool dispatcher: routes all 35 QuantumMath MCP tools to the Rust kernel!
     pub fn dispatch(&self, tool: &str, args: &Value) -> KernelResponse {
         let start = Instant::now();
+        let default_timeout_ms = *DEFAULT_TOOL_TIMEOUT_MS.get_or_init(|| {
+            std::env::var("QMATH_TOOL_TIMEOUT_MS")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(15_000)
+                .clamp(10, 120_000)
+        });
+        let timeout_ms = args["timeout_ms"]
+            .as_u64()
+            .unwrap_or(default_timeout_ms)
+            .clamp(10, 120_000);
+        let _deadline_guard = crate::safety::enter_deadline(Duration::from_millis(timeout_ms));
         let res = match tool {
             "wolfram_eval" => {
                 let expr = match args["expression"].as_str() {

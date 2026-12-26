@@ -1,13 +1,15 @@
-//! Exact Fixed-Width Bit-Vector SMT Solver (`QF_BV`) via Bit-Blasting into Tseitin CNF + DPLL.
+//! Exact Fixed-Width Bit-Vector SMT Solver (`QF_BV`) via Hash-Consed DAG Bit-Blasting + CDCL SAT.
 //!
-//! Formally proves or finds exact bit-level counterexamples for bitwise identities,
-//! modular wrap-around arithmetic, unsigned/signed overflow checks, and hardware logic!
+//! Uses structural hashing (AIG/XOR canonicalization + constant folding) to emit compact linear CNF
+//! in $O(w)$ gates, then solves with Pure-Rust CDCL (`2-Watched Literals`, `1-UIP`, `VSIDS`, Luby
+//! restarts) under a cooperative deadline and conflict budget.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::engines::logic::{BoolExpr, sat_solve};
+use crate::engines::logic::{SatOutcomeRaw, solve_cnf_cdcl};
 use crate::safety::{MathError, MathResult};
 
 #[derive(Debug, Clone)]
@@ -39,114 +41,299 @@ enum BvPred {
     Implies(Box<BvPred>, Box<BvPred>),
 }
 
-/// Bit-vector represented as `width` LSB-first boolean formulas.
-type Bits = Vec<BoolExpr>;
+/// Bit-vector represented as `width` LSB-first signed CNF literals (`TRUE = 1`, `FALSE = -1`).
+type Bits = Vec<i32>;
 
-fn bv_const(val: u64, width: usize) -> Bits {
-    (0..width).map(|i| BoolExpr::Const(((val >> i) & 1) == 1)).collect()
+const LIT_TRUE: i32 = 1;
+const LIT_FALSE: i32 = -1;
+
+/// Hash-consed DAG circuit builder emitting compact canonical Tseitin CNF.
+struct BitCircuit {
+    next_var: i32,
+    clauses: Vec<Vec<i32>>,
+    var_bits: HashMap<String, Bits>,
+    vars: Vec<String>,
+    /// Canonical cache: `(kind, a, b)` -> literal, where `kind = 0` is AND and `kind = 1` is XOR.
+    gate_cache: HashMap<(u8, i32, i32), i32>,
 }
 
-fn bv_var(name: &str, width: usize) -> Bits {
-    (0..width).map(|i| BoolExpr::Var(format!("{name}__b{i}"))).collect()
-}
-
-fn bv_not(a: &Bits) -> Bits {
-    a.iter().map(|b| BoolExpr::Not(Box::new(b.clone()))).collect()
-}
-
-fn bv_bin(a: &Bits, b: &Bits, f: fn(Box<BoolExpr>, Box<BoolExpr>) -> BoolExpr) -> Bits {
-    a.iter().zip(b.iter()).map(|(x, y)| f(Box::new(x.clone()), Box::new(y.clone()))).collect()
-}
-
-fn bv_add(a: &Bits, b: &Bits) -> Bits {
-    let mut out = Vec::with_capacity(a.len());
-    let mut carry = BoolExpr::Const(false);
-    for (ai, bi) in a.iter().zip(b.iter()) {
-        let axorb = BoolExpr::Xor(Box::new(ai.clone()), Box::new(bi.clone()));
-        let sum = BoolExpr::Xor(Box::new(axorb.clone()), Box::new(carry.clone()));
-        let c1 = BoolExpr::And(Box::new(ai.clone()), Box::new(bi.clone()));
-        let c2 = BoolExpr::And(Box::new(axorb), Box::new(carry));
-        carry = BoolExpr::Or(Box::new(c1), Box::new(c2));
-        out.push(sum);
-    }
-    out
-}
-
-fn bv_neg(a: &Bits) -> Bits {
-    let inv = bv_not(a);
-    let one = bv_const(1, a.len());
-    bv_add(&inv, &one)
-}
-
-fn bv_sub(a: &Bits, b: &Bits) -> Bits {
-    bv_add(a, &bv_neg(b))
-}
-
-fn bv_shl(a: &Bits, shift: usize) -> Bits {
-    let w = a.len();
-    (0..w)
-        .map(|i| if i < shift { BoolExpr::Const(false) } else { a[i - shift].clone() })
-        .collect()
-}
-
-fn bv_shr(a: &Bits, shift: usize) -> Bits {
-    let w = a.len();
-    (0..w)
-        .map(|i| if i + shift >= w { BoolExpr::Const(false) } else { a[i + shift].clone() })
-        .collect()
-}
-
-fn bv_eq(a: &Bits, b: &Bits) -> BoolExpr {
-    let mut acc = BoolExpr::Const(true);
-    for (ai, bi) in a.iter().zip(b.iter()) {
-        let eq = BoolExpr::Iff(Box::new(ai.clone()), Box::new(bi.clone()));
-        acc = BoolExpr::And(Box::new(acc), Box::new(eq));
-    }
-    acc
-}
-
-fn bv_ult(a: &Bits, b: &Bits) -> BoolExpr {
-    // Unsigned a < b: compare MSB down to LSB
-    let mut lt = BoolExpr::Const(false);
-    for (ai, bi) in a.iter().zip(b.iter()) {
-        let ai_lt_bi = BoolExpr::And(Box::new(BoolExpr::Not(Box::new(ai.clone()))), Box::new(bi.clone()));
-        let eq = BoolExpr::Iff(Box::new(ai.clone()), Box::new(bi.clone()));
-        lt = BoolExpr::Or(Box::new(ai_lt_bi), Box::new(BoolExpr::And(Box::new(eq), Box::new(lt))));
-    }
-    lt
-}
-
-fn blast_expr(e: &BvExpr, w: usize, vars: &mut Vec<String>) -> Bits {
-    match e {
-        BvExpr::Const(v) => bv_const(*v, w),
-        BvExpr::Var(s) => {
-            if !vars.contains(s) { vars.push(s.clone()); }
-            bv_var(s, w)
+impl BitCircuit {
+    fn new() -> Self {
+        Self {
+            next_var: 2,
+            clauses: vec![vec![LIT_TRUE]],
+            var_bits: HashMap::new(),
+            vars: Vec::new(),
+            gate_cache: HashMap::new(),
         }
-        BvExpr::Not(a) => bv_not(&blast_expr(a, w, vars)),
-        BvExpr::Neg(a) => bv_neg(&blast_expr(a, w, vars)),
-        BvExpr::Add(a, b) => bv_add(&blast_expr(a, w, vars), &blast_expr(b, w, vars)),
-        BvExpr::Sub(a, b) => bv_sub(&blast_expr(a, w, vars), &blast_expr(b, w, vars)),
-        BvExpr::And(a, b) => bv_bin(&blast_expr(a, w, vars), &blast_expr(b, w, vars), BoolExpr::And),
-        BvExpr::Or(a, b) => bv_bin(&blast_expr(a, w, vars), &blast_expr(b, w, vars), BoolExpr::Or),
-        BvExpr::Xor(a, b) => bv_bin(&blast_expr(a, w, vars), &blast_expr(b, w, vars), BoolExpr::Xor),
-        BvExpr::Shl(a, s) => bv_shl(&blast_expr(a, w, vars), *s),
-        BvExpr::Shr(a, s) => bv_shr(&blast_expr(a, w, vars), *s),
     }
-}
 
-fn blast_pred(p: &BvPred, w: usize, vars: &mut Vec<String>) -> BoolExpr {
-    match p {
-        BvPred::Eq(a, b) => bv_eq(&blast_expr(a, w, vars), &blast_expr(b, w, vars)),
-        BvPred::Ne(a, b) => BoolExpr::Not(Box::new(bv_eq(&blast_expr(a, w, vars), &blast_expr(b, w, vars)))),
-        BvPred::Ult(a, b) => bv_ult(&blast_expr(a, w, vars), &blast_expr(b, w, vars)),
-        BvPred::Ugt(a, b) => bv_ult(&blast_expr(b, w, vars), &blast_expr(a, w, vars)),
-        BvPred::Ule(a, b) => BoolExpr::Not(Box::new(bv_ult(&blast_expr(b, w, vars), &blast_expr(a, w, vars)))),
-        BvPred::Uge(a, b) => BoolExpr::Not(Box::new(bv_ult(&blast_expr(a, w, vars), &blast_expr(b, w, vars)))),
-        BvPred::And(a, b) => BoolExpr::And(Box::new(blast_pred(a, w, vars)), Box::new(blast_pred(b, w, vars))),
-        BvPred::Or(a, b) => BoolExpr::Or(Box::new(blast_pred(a, w, vars)), Box::new(blast_pred(b, w, vars))),
-        BvPred::Not(a) => BoolExpr::Not(Box::new(blast_pred(a, w, vars))),
-        BvPred::Implies(a, b) => BoolExpr::Implies(Box::new(blast_pred(a, w, vars)), Box::new(blast_pred(b, w, vars))),
+    fn fresh(&mut self) -> i32 {
+        let v = self.next_var;
+        self.next_var += 1;
+        v
+    }
+
+    fn num_vars(&self) -> usize {
+        (self.next_var - 1) as usize
+    }
+
+    fn bv_var(&mut self, name: &str, width: usize) -> Bits {
+        if let Some(bits) = self.var_bits.get(name) {
+            return bits.clone();
+        }
+        let bits: Bits = (0..width).map(|_| self.fresh()).collect();
+        self.vars.push(name.to_string());
+        self.var_bits.insert(name.to_string(), bits.clone());
+        bits
+    }
+
+    fn and(&mut self, a: i32, b: i32) -> i32 {
+        if a == LIT_FALSE || b == LIT_FALSE {
+            return LIT_FALSE;
+        }
+        if a == LIT_TRUE {
+            return b;
+        }
+        if b == LIT_TRUE {
+            return a;
+        }
+        if a == b {
+            return a;
+        }
+        if a == -b {
+            return LIT_FALSE;
+        }
+        let (x, y) = if a < b { (a, b) } else { (b, a) };
+        if let Some(&cached) = self.gate_cache.get(&(0, x, y)) {
+            return cached;
+        }
+        let v = self.fresh();
+        self.clauses.push(vec![-v, x]);
+        self.clauses.push(vec![-v, y]);
+        self.clauses.push(vec![v, -x, -y]);
+        self.gate_cache.insert((0, x, y), v);
+        v
+    }
+
+    fn xor(&mut self, a: i32, b: i32) -> i32 {
+        if a == LIT_FALSE {
+            return b;
+        }
+        if b == LIT_FALSE {
+            return a;
+        }
+        if a == LIT_TRUE {
+            return -b;
+        }
+        if b == LIT_TRUE {
+            return -a;
+        }
+        if a == b {
+            return LIT_FALSE;
+        }
+        if a == -b {
+            return LIT_TRUE;
+        }
+        let neg = (a < 0) ^ (b < 0);
+        let (mut x, mut y) = (a.abs(), b.abs());
+        if x > y {
+            std::mem::swap(&mut x, &mut y);
+        }
+        let v = if let Some(&cached) = self.gate_cache.get(&(1, x, y)) {
+            cached
+        } else {
+            let v = self.fresh();
+            self.clauses.push(vec![-v, x, y]);
+            self.clauses.push(vec![-v, -x, -y]);
+            self.clauses.push(vec![v, -x, y]);
+            self.clauses.push(vec![v, x, -y]);
+            self.gate_cache.insert((1, x, y), v);
+            v
+        };
+        if neg { -v } else { v }
+    }
+
+    #[inline]
+    fn or(&mut self, a: i32, b: i32) -> i32 {
+        -self.and(-a, -b)
+    }
+
+    #[inline]
+    fn iff(&mut self, a: i32, b: i32) -> i32 {
+        -self.xor(a, b)
+    }
+
+    #[inline]
+    fn implies(&mut self, a: i32, b: i32) -> i32 {
+        self.or(-a, b)
+    }
+
+    fn bv_const(&self, val: u64, width: usize) -> Bits {
+        (0..width)
+            .map(|i| if ((val >> i) & 1) == 1 { LIT_TRUE } else { LIT_FALSE })
+            .collect()
+    }
+
+    fn bv_not(&self, a: &Bits) -> Bits {
+        a.iter().map(|&b| -b).collect()
+    }
+
+    fn bv_add(&mut self, a: &Bits, b: &Bits) -> Bits {
+        let mut out = Vec::with_capacity(a.len());
+        let mut carry = LIT_FALSE;
+        for (&ai, &bi) in a.iter().zip(b.iter()) {
+            let axorb = self.xor(ai, bi);
+            let sum = self.xor(axorb, carry);
+            let c1 = self.and(ai, bi);
+            let c2 = self.and(axorb, carry);
+            carry = self.or(c1, c2);
+            out.push(sum);
+        }
+        out
+    }
+
+    fn bv_neg(&mut self, a: &Bits) -> Bits {
+        let inv = self.bv_not(a);
+        let one = self.bv_const(1, a.len());
+        self.bv_add(&inv, &one)
+    }
+
+    fn bv_sub(&mut self, a: &Bits, b: &Bits) -> Bits {
+        let nb = self.bv_neg(b);
+        self.bv_add(a, &nb)
+    }
+
+    fn bv_shl(&self, a: &Bits, shift: usize) -> Bits {
+        let w = a.len();
+        (0..w).map(|i| if i < shift { LIT_FALSE } else { a[i - shift] }).collect()
+    }
+
+    fn bv_shr(&self, a: &Bits, shift: usize) -> Bits {
+        let w = a.len();
+        (0..w).map(|i| if i + shift >= w { LIT_FALSE } else { a[i + shift] }).collect()
+    }
+
+    fn bv_eq(&mut self, a: &Bits, b: &Bits) -> i32 {
+        let mut acc = LIT_TRUE;
+        for (&ai, &bi) in a.iter().zip(b.iter()) {
+            let eq = self.iff(ai, bi);
+            acc = self.and(acc, eq);
+            if acc == LIT_FALSE {
+                return LIT_FALSE;
+            }
+        }
+        acc
+    }
+
+    fn bv_ult(&mut self, a: &Bits, b: &Bits) -> i32 {
+        let mut lt = LIT_FALSE;
+        for (&ai, &bi) in a.iter().zip(b.iter()) {
+            let ai_lt_bi = self.and(-ai, bi);
+            let eq = self.iff(ai, bi);
+            let eq_and_lt = self.and(eq, lt);
+            lt = self.or(ai_lt_bi, eq_and_lt);
+        }
+        lt
+    }
+
+    fn blast_expr(&mut self, e: &BvExpr, w: usize) -> Bits {
+        match e {
+            BvExpr::Const(v) => self.bv_const(*v, w),
+            BvExpr::Var(s) => self.bv_var(s, w),
+            BvExpr::Not(a) => {
+                let ab = self.blast_expr(a, w);
+                self.bv_not(&ab)
+            }
+            BvExpr::Neg(a) => {
+                let ab = self.blast_expr(a, w);
+                self.bv_neg(&ab)
+            }
+            BvExpr::Add(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                self.bv_add(&ab, &bb)
+            }
+            BvExpr::Sub(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                self.bv_sub(&ab, &bb)
+            }
+            BvExpr::And(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                ab.iter().zip(&bb).map(|(&x, &y)| self.and(x, y)).collect()
+            }
+            BvExpr::Or(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                ab.iter().zip(&bb).map(|(&x, &y)| self.or(x, y)).collect()
+            }
+            BvExpr::Xor(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                ab.iter().zip(&bb).map(|(&x, &y)| self.xor(x, y)).collect()
+            }
+            BvExpr::Shl(a, s) => {
+                let ab = self.blast_expr(a, w);
+                self.bv_shl(&ab, *s)
+            }
+            BvExpr::Shr(a, s) => {
+                let ab = self.blast_expr(a, w);
+                self.bv_shr(&ab, *s)
+            }
+        }
+    }
+
+    fn blast_pred(&mut self, p: &BvPred, w: usize) -> i32 {
+        match p {
+            BvPred::Eq(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                self.bv_eq(&ab, &bb)
+            }
+            BvPred::Ne(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                -self.bv_eq(&ab, &bb)
+            }
+            BvPred::Ult(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                self.bv_ult(&ab, &bb)
+            }
+            BvPred::Ugt(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                self.bv_ult(&bb, &ab)
+            }
+            BvPred::Ule(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                -self.bv_ult(&bb, &ab)
+            }
+            BvPred::Uge(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                -self.bv_ult(&ab, &bb)
+            }
+            BvPred::And(a, b) => {
+                let ap = self.blast_pred(a, w);
+                let bp = self.blast_pred(b, w);
+                self.and(ap, bp)
+            }
+            BvPred::Or(a, b) => {
+                let ap = self.blast_pred(a, w);
+                let bp = self.blast_pred(b, w);
+                self.or(ap, bp)
+            }
+            BvPred::Not(a) => -self.blast_pred(a, w),
+            BvPred::Implies(a, b) => {
+                let ap = self.blast_pred(a, w);
+                let bp = self.blast_pred(b, w);
+                self.implies(ap, bp)
+            }
+        }
     }
 }
 
@@ -263,7 +450,6 @@ impl BvParser {
             self.next();
             return Ok(BvPred::Not(Box::new(self.parse_lnot()?)));
         }
-        // Check if parenthesized predicate vs parenthesized arithmetic expression
         let save = self.pos;
         if matches!(self.peek(), Tok::LParen) {
             self.next();
@@ -355,19 +541,24 @@ impl BvParser {
     }
 }
 
-fn decode_bv_model(sat_model: &BTreeMap<String, bool>, vars: &[String], width: usize) -> HashMap<String, Value> {
-    let mut out = HashMap::new();
+fn decode_bv_model(sat_vals: &[bool], var_bits: &HashMap<String, Bits>, vars: &[String], width: usize) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    let hex_w = width.div_ceil(4);
     for v in vars {
         let mut acc = 0u64;
-        for i in 0..width {
-            if *sat_model.get(&format!("{v}__b{i}")).unwrap_or(&false) {
-                acc |= 1u64 << i;
+        if let Some(bits) = var_bits.get(v) {
+            for (i, &lit) in bits.iter().enumerate() {
+                let idx = (lit.unsigned_abs() - 1) as usize;
+                let bit_val = sat_vals.get(idx).copied().unwrap_or(false);
+                if bit_val {
+                    acc |= 1u64 << i;
+                }
             }
         }
         out.insert(v.clone(), json!({
             "unsigned": acc,
-            "hex": format!("0x{:0w$X}", acc, w = width.div_ceil(4)),
-            "binary": format!("0b{:0width$b}", acc),
+            "hex": format!("0x{acc:0hex_w$X}"),
+            "binary": format!("0b{acc:0width$b}"),
         }));
     }
     out
@@ -376,9 +567,9 @@ fn decode_bv_model(sat_model: &BTreeMap<String, bool>, vars: &[String], width: u
 /// Prove a bit-vector theorem (all-quantified over w-bit unsigned integers) or find an exact bit-level counterexample!
 pub fn run_smt_bv(params: &Value) -> MathResult<Value> {
     let width = params["bit_width"].as_u64().unwrap_or(8) as usize;
-    if width == 0 || width > 16 {
+    if width == 0 || width > 64 {
         return Err(MathError::Safety(
-            "Pure-Rust bit-blasting QF_BV supports bit_width in 1..=16 (e.g. 4, 8, 16) for instant formal proofs.".into(),
+            "Pure-Rust DAG+CDCL QF_BV supports bit_width in 1..=64 (e.g. 4, 8, 16, 32, 64).".into(),
         ));
     }
     let formula_s = params["theorem"]
@@ -386,45 +577,83 @@ pub fn run_smt_bv(params: &Value) -> MathResult<Value> {
         .or_else(|| params["formula"].as_str())
         .ok_or_else(|| MathError::Parse("Provide 'theorem' (or 'formula') e.g. '(x & y) + (x | y) == x + y'.".into()))?;
     let prove = params["prove"].as_bool().unwrap_or(true);
+    let timeout_ms = params["timeout_ms"].as_u64().unwrap_or(5_000).clamp(1, 60_000);
+    let max_conflicts = params["max_conflicts"].as_u64().unwrap_or(250_000).max(1);
+
+    let call_dl = Instant::now() + Duration::from_millis(timeout_ms);
+    let deadline = match crate::safety::current_deadline() {
+        Some(d) if d < call_dl => d,
+        _ => call_dl,
+    };
 
     let toks = lex_bv(formula_s)?;
     let mut p = BvParser { toks, pos: 0 };
     let pred = p.parse_imp()?;
-    let mut vars = Vec::new();
-    let blasted = blast_pred(&pred, width, &mut vars);
+    let mut circuit = BitCircuit::new();
+    let blasted = circuit.blast_pred(&pred, width);
 
-    let query = if prove { BoolExpr::Not(Box::new(blasted)) } else { blasted };
-    let sat = sat_solve(&query);
-
-    if prove {
-        match sat {
-            None => Ok(json!({
-                "status": "PROVED",
-                "valid": true,
-                "logic": format!("QF_BV (bit-width = {width}, exact bit-blasted DPLL)"),
-                "variables": vars,
-                "certificate": format!("Verified across all 2^{} bit-vector assignments (negation is UNSAT).", width * vars.len()),
-            })),
-            Some(model) => Ok(json!({
-                "status": "REFUTED",
-                "valid": false,
-                "logic": format!("QF_BV (bit-width = {width})"),
-                "counterexample": decode_bv_model(&model, &vars, width),
-            })),
-        }
+    let query = if prove { -blasted } else { blasted };
+    let outcome = if query == LIT_FALSE {
+        SatOutcomeRaw::Unsat
+    } else if query == LIT_TRUE {
+        // Satisfied trivially by any assignment (all-false variables)
+        SatOutcomeRaw::Sat(vec![true; circuit.num_vars()])
     } else {
-        match sat {
-            Some(model) => Ok(json!({
-                "status": "SAT",
-                "satisfiable": true,
-                "bit_width": width,
-                "model": decode_bv_model(&model, &vars, width),
-            })),
-            None => Ok(json!({
-                "status": "UNSAT",
-                "satisfiable": false,
-                "bit_width": width,
-            })),
-        }
+        circuit.clauses.push(vec![query]);
+        solve_cnf_cdcl(circuit.num_vars(), &circuit.clauses, Some(deadline), max_conflicts)
+    };
+
+    let cnf_vars = circuit.num_vars();
+    let cnf_clauses = circuit.clauses.len();
+
+    match outcome {
+        SatOutcomeRaw::Timeout { conflicts } => Ok(json!({
+            "status": "UNKNOWN",
+            "valid": Value::Null,
+            "satisfiable": Value::Null,
+            "reason": "timeout",
+            "solver": "CDCL+DAG-AIG",
+            "bit_width": width,
+            "timeout_ms": timeout_ms,
+            "conflicts": conflicts,
+            "cnf_vars": cnf_vars,
+            "cnf_clauses": cnf_clauses,
+        })),
+        SatOutcomeRaw::Unsat if prove => Ok(json!({
+            "status": "PROVED",
+            "valid": true,
+            "solver": "CDCL+DAG-AIG",
+            "logic": format!("QF_BV (bit-width = {width}, DAG hash-consed bit-blasted CDCL)"),
+            "variables": circuit.vars,
+            "cnf_vars": cnf_vars,
+            "cnf_clauses": cnf_clauses,
+            "certificate": format!("Verified across all 2^{} bit-vector assignments (negation is UNSAT).", width * circuit.vars.len()),
+        })),
+        SatOutcomeRaw::Sat(vals) if prove => Ok(json!({
+            "status": "REFUTED",
+            "valid": false,
+            "solver": "CDCL+DAG-AIG",
+            "logic": format!("QF_BV (bit-width = {width})"),
+            "cnf_vars": cnf_vars,
+            "cnf_clauses": cnf_clauses,
+            "counterexample": decode_bv_model(&vals, &circuit.var_bits, &circuit.vars, width),
+        })),
+        SatOutcomeRaw::Sat(vals) => Ok(json!({
+            "status": "SAT",
+            "satisfiable": true,
+            "solver": "CDCL+DAG-AIG",
+            "bit_width": width,
+            "cnf_vars": cnf_vars,
+            "cnf_clauses": cnf_clauses,
+            "model": decode_bv_model(&vals, &circuit.var_bits, &circuit.vars, width),
+        })),
+        SatOutcomeRaw::Unsat => Ok(json!({
+            "status": "UNSAT",
+            "satisfiable": false,
+            "solver": "CDCL+DAG-AIG",
+            "bit_width": width,
+            "cnf_vars": cnf_vars,
+            "cnf_clauses": cnf_clauses,
+        })),
     }
 }

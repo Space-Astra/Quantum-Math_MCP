@@ -9,7 +9,7 @@ mod tools;
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use qmath_kernel::{KERNEL_VERSION, QuantumMathKernel};
@@ -235,10 +235,49 @@ fn handle_jsonrpc(kernel: &QuantumMathKernel, req: &Value) -> Option<Value> {
     Some(resp)
 }
 
+fn write_stdio_json(stdout: &Arc<Mutex<io::Stdout>>, value: &Value) {
+    if let Ok(serialized) = serde_json::to_string(value)
+        && let Ok(mut out) = stdout.lock()
+    {
+        let _ = writeln!(out, "{serialized}");
+        let _ = out.flush();
+    }
+}
+
 fn run_stdio_server(kernel: Arc<QuantumMathKernel>) {
+    const WORKER_COUNT: usize = 4;
+
+    let stdout = Arc::new(Mutex::new(io::stdout()));
+    let (tx, rx) = mpsc::channel::<Value>();
+    let rx = Arc::new(Mutex::new(rx));
+
+    let mut workers = Vec::with_capacity(WORKER_COUNT);
+    for _ in 0..WORKER_COUNT {
+        let k = Arc::clone(&kernel);
+        let out = Arc::clone(&stdout);
+        let rx_clone = Arc::clone(&rx);
+        workers.push(std::thread::spawn(move || {
+            loop {
+                let job = {
+                    let guard = match rx_clone.lock() {
+                        Ok(g) => g,
+                        Err(_) => break,
+                    };
+                    guard.recv()
+                };
+                match job {
+                    Ok(req) => {
+                        if let Some(resp) = handle_jsonrpc_payload(&k, &req) {
+                            write_stdio_json(&out, &resp);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }));
+    }
+
     let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
     let reader = BufReader::new(stdin.lock());
 
     for line in reader.lines() {
@@ -249,11 +288,18 @@ fn run_stdio_server(kernel: Arc<QuantumMathKernel>) {
         }
         match serde_json::from_str::<Value>(trimmed) {
             Ok(req) => {
-                if let Some(resp) = handle_jsonrpc_payload(&kernel, &req)
-                    && let Ok(serialized) = serde_json::to_string(&resp)
-                {
-                    let _ = writeln!(out, "{serialized}");
-                    let _ = out.flush();
+                // Dispatch `tools/call` and batch arrays to the worker pool so heavy calls never
+                // head-of-line block `ping`, `tools/list`, `resources/*`, or `initialize`.
+                let is_tool_call = req
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m == "tools/call");
+                if req.is_array() || is_tool_call {
+                    if tx.send(req).is_err() {
+                        break;
+                    }
+                } else if let Some(resp) = handle_jsonrpc_payload(&kernel, &req) {
+                    write_stdio_json(&stdout, &resp);
                 }
             }
             Err(e) => {
@@ -262,10 +308,14 @@ fn run_stdio_server(kernel: Arc<QuantumMathKernel>) {
                     "id": null,
                     "error": { "code": -32700, "message": format!("JSON parse error: {e}") }
                 });
-                let _ = writeln!(out, "{err}");
-                let _ = out.flush();
+                write_stdio_json(&stdout, &err);
             }
         }
+    }
+
+    drop(tx);
+    for w in workers {
+        let _ = w.join();
     }
 }
 

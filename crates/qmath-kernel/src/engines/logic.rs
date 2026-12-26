@@ -320,113 +320,510 @@ impl TseitinBuilder {
     }
 }
 
-/// Fast DPLL SAT solver with Vec-indexed trail, unit propagation, and shortest-clause branching heuristic.
+/// Raw outcome of the Pure-Rust CDCL SAT solver.
+#[derive(Debug, Clone)]
+pub enum SatOutcomeRaw {
+    Sat(Vec<bool>),
+    Unsat,
+    Timeout { conflicts: u64 },
+}
+
+/// Indexed binary max-heap ordered by VSIDS variable activity.
+struct VarHeap {
+    heap: Vec<usize>,
+    pos: Vec<usize>, // usize::MAX if not in heap
+}
+
+impl VarHeap {
+    fn new(n: usize) -> Self {
+        let mut heap = Vec::with_capacity(n);
+        let mut pos = Vec::with_capacity(n);
+        for v in 0..n {
+            heap.push(v);
+            pos.push(v);
+        }
+        Self { heap, pos }
+    }
+    fn contains(&self, v: usize) -> bool {
+        self.pos[v] != usize::MAX
+    }
+    fn insert(&mut self, v: usize, act: &[f64]) {
+        if self.contains(v) {
+            return;
+        }
+        let idx = self.heap.len();
+        self.heap.push(v);
+        self.pos[v] = idx;
+        self.sift_up(idx, act);
+    }
+    fn update_up(&mut self, v: usize, act: &[f64]) {
+        let idx = self.pos[v];
+        if idx != usize::MAX {
+            self.sift_up(idx, act);
+        }
+    }
+    fn pop_max(&mut self, act: &[f64]) -> Option<usize> {
+        let top = *self.heap.first()?;
+        let last = self.heap.pop().unwrap();
+        self.pos[top] = usize::MAX;
+        if !self.heap.is_empty() {
+            self.heap[0] = last;
+            self.pos[last] = 0;
+            self.sift_down(0, act);
+        }
+        Some(top)
+    }
+    fn sift_up(&mut self, mut i: usize, act: &[f64]) {
+        let v = self.heap[i];
+        let av = act[v];
+        while i > 0 {
+            let p = (i - 1) >> 1;
+            let pv = self.heap[p];
+            if act[pv] >= av {
+                break;
+            }
+            self.heap[i] = pv;
+            self.pos[pv] = i;
+            i = p;
+        }
+        self.heap[i] = v;
+        self.pos[v] = i;
+    }
+    fn sift_down(&mut self, mut i: usize, act: &[f64]) {
+        let n = self.heap.len();
+        let v = self.heap[i];
+        let av = act[v];
+        loop {
+            let l = (i << 1) + 1;
+            if l >= n {
+                break;
+            }
+            let r = l + 1;
+            let best = if r < n && act[self.heap[r]] > act[self.heap[l]] { r } else { l };
+            let bv = self.heap[best];
+            if act[bv] <= av {
+                break;
+            }
+            self.heap[i] = bv;
+            self.pos[bv] = i;
+            i = best;
+        }
+        self.heap[i] = v;
+        self.pos[v] = i;
+    }
+}
+
+struct CdclSolver {
+    clauses: Vec<Vec<u32>>,
+    watches: Vec<Vec<usize>>,
+    assign: Vec<i8>,       // 0 unassigned, 1 true, -1 false
+    saved_phase: Vec<i8>,  // 1 true, -1 false
+    level: Vec<u32>,
+    reason: Vec<usize>,    // usize::MAX for decision / level-0 unit
+    trail: Vec<u32>,
+    trail_lim: Vec<usize>,
+    qhead: usize,
+    seen: Vec<bool>,
+    activity: Vec<f64>,
+    var_inc: f64,
+    heap: VarHeap,
+}
+
+#[inline]
+fn lit_neg(l: u32) -> u32 {
+    l ^ 1
+}
+
+#[inline]
+fn pack_lit(dimacs: i32) -> u32 {
+    let v = (dimacs.unsigned_abs() - 1) as usize;
+    ((v as u32) << 1) | ((dimacs < 0) as u32)
+}
+
+fn luby(i: u32) -> u64 {
+    // 1-indexed Luby sequence: 1, 1, 2, 1, 1, 2, 4, ...
+    let mut size = 1u64;
+    let mut seq = 0u32;
+    while size < (i as u64) + 1 {
+        seq += 1;
+        size = 2 * size + 1;
+    }
+    let mut k = i as u64;
+    while size - 1 != k {
+        size = (size - 1) >> 1;
+        seq -= 1;
+        k %= size;
+    }
+    1u64 << seq
+}
+
+impl CdclSolver {
+    fn new(num_vars: usize) -> Self {
+        Self {
+            clauses: Vec::new(),
+            watches: vec![Vec::new(); num_vars * 2],
+            assign: vec![0; num_vars],
+            saved_phase: vec![-1; num_vars],
+            level: vec![0; num_vars],
+            reason: vec![usize::MAX; num_vars],
+            trail: Vec::with_capacity(num_vars),
+            trail_lim: Vec::new(),
+            qhead: 0,
+            seen: vec![false; num_vars],
+            activity: vec![0.0; num_vars],
+            var_inc: 1.0,
+            heap: VarHeap::new(num_vars),
+        }
+    }
+
+    #[inline]
+    fn decision_level(&self) -> u32 {
+        self.trail_lim.len() as u32
+    }
+
+    #[inline]
+    fn lit_val(&self, l: u32) -> i8 {
+        let a = self.assign[(l >> 1) as usize];
+        if (l & 1) == 0 { a } else { -a }
+    }
+
+    fn enqueue(&mut self, l: u32, reason: usize) -> bool {
+        let cur = self.lit_val(l);
+        if cur != 0 {
+            return cur > 0;
+        }
+        let v = (l >> 1) as usize;
+        self.assign[v] = if (l & 1) == 0 { 1 } else { -1 };
+        self.level[v] = self.decision_level();
+        self.reason[v] = reason;
+        self.trail.push(l);
+        true
+    }
+
+    fn bump_var(&mut self, v: usize) {
+        self.activity[v] += self.var_inc;
+        if self.activity[v] > 1e100 {
+            for a in &mut self.activity {
+                *a *= 1e-100;
+            }
+            self.var_inc *= 1e-100;
+        }
+        self.heap.update_up(v, &self.activity);
+    }
+
+    fn decay_vars(&mut self) {
+        self.var_inc /= 0.95;
+    }
+
+    fn add_clause_raw(&mut self, mut cl: Vec<u32>) -> bool {
+        // Deduplicate & eliminate tautologies
+        cl.sort_unstable();
+        cl.dedup();
+        for w in cl.windows(2) {
+            if w[0] == lit_neg(w[1]) {
+                return true; // Tautology
+            }
+        }
+        match cl.len() {
+            0 => false,
+            1 => self.enqueue(cl[0], usize::MAX),
+            _ => {
+                let cid = self.clauses.len();
+                self.watches[cl[0] as usize].push(cid);
+                self.watches[cl[1] as usize].push(cid);
+                self.clauses.push(cl);
+                true
+            }
+        }
+    }
+
+    fn propagate(&mut self) -> Option<usize> {
+        while self.qhead < self.trail.len() {
+            let p = self.trail[self.qhead];
+            self.qhead += 1;
+            let false_lit = lit_neg(p);
+            let mut ws = std::mem::take(&mut self.watches[false_lit as usize]);
+            let mut i = 0usize;
+            let mut j = 0usize;
+            let mut conflict = None;
+
+            while i < ws.len() {
+                let cid = ws[i];
+                if self.clauses[cid][0] == false_lit {
+                    self.clauses[cid].swap(0, 1);
+                }
+                let first = self.clauses[cid][0];
+                if self.lit_val(first) == 1 {
+                    ws[j] = cid;
+                    j += 1;
+                    i += 1;
+                    continue;
+                }
+                let mut found = false;
+                let cl_len = self.clauses[cid].len();
+                for k in 2..cl_len {
+                    let l = self.clauses[cid][k];
+                    if self.lit_val(l) != -1 {
+                        self.clauses[cid].swap(1, k);
+                        self.watches[l as usize].push(cid);
+                        found = true;
+                        break;
+                    }
+                }
+                if found {
+                    i += 1;
+                    continue;
+                }
+                ws[j] = cid;
+                j += 1;
+                i += 1;
+                if self.lit_val(first) == -1 {
+                    conflict = Some(cid);
+                    // Preserve all remaining unprocessed watches so none are ever lost!
+                    while i < ws.len() {
+                        ws[j] = ws[i];
+                        j += 1;
+                        i += 1;
+                    }
+                    break;
+                } else {
+                    self.enqueue(first, cid);
+                }
+            }
+            ws.truncate(j);
+            self.watches[false_lit as usize] = ws;
+            if conflict.is_some() {
+                return conflict;
+            }
+        }
+        None
+    }
+
+    fn backtrack(&mut self, target_level: u32) {
+        if self.decision_level() <= target_level {
+            return;
+        }
+        let lim = self.trail_lim[target_level as usize];
+        for i in (lim..self.trail.len()).rev() {
+            let l = self.trail[i];
+            let v = (l >> 1) as usize;
+            self.saved_phase[v] = self.assign[v];
+            self.assign[v] = 0;
+            self.reason[v] = usize::MAX;
+            self.heap.insert(v, &self.activity);
+        }
+        self.trail.truncate(lim);
+        self.trail_lim.truncate(target_level as usize);
+        self.qhead = self.qhead.min(self.trail.len());
+    }
+
+    fn analyze(&mut self, mut cid: usize) -> (Vec<u32>, u32) {
+        let cur_level = self.decision_level();
+        let mut learnt = vec![0u32]; // slot 0 reserved for 1-UIP asserting literal
+        let mut path_c = 0usize;
+        let mut p = u32::MAX;
+        let mut index = self.trail.len();
+        let mut touched = Vec::new();
+
+        loop {
+            let start = usize::from(p != u32::MAX);
+            let cl_len = self.clauses[cid].len();
+            for k in start..cl_len {
+                let q = self.clauses[cid][k];
+                let v = (q >> 1) as usize;
+                if !self.seen[v] && self.level[v] > 0 {
+                    self.seen[v] = true;
+                    touched.push(v);
+                    self.bump_var(v);
+                    if self.level[v] >= cur_level {
+                        path_c += 1;
+                    } else {
+                        learnt.push(q);
+                    }
+                }
+            }
+            loop {
+                index -= 1;
+                p = self.trail[index];
+                if self.seen[(p >> 1) as usize] {
+                    break;
+                }
+            }
+            let pv = (p >> 1) as usize;
+            cid = self.reason[pv];
+            self.seen[pv] = false;
+            path_c -= 1;
+            if path_c == 0 {
+                break;
+            }
+        }
+        learnt[0] = lit_neg(p);
+
+        for v in touched {
+            self.seen[v] = false;
+        }
+
+        let bt_level = if learnt.len() == 1 {
+            0
+        } else {
+            let mut max_i = 1;
+            let mut max_lvl = self.level[(learnt[1] >> 1) as usize];
+            for (k, &lk) in learnt.iter().enumerate().skip(2) {
+                let lv = self.level[(lk >> 1) as usize];
+                if lv > max_lvl {
+                    max_lvl = lv;
+                    max_i = k;
+                }
+            }
+            learnt.swap(1, max_i);
+            max_lvl
+        };
+        (learnt, bt_level)
+    }
+
+    fn pick_branch_lit(&mut self) -> Option<u32> {
+        while let Some(v) = self.heap.pop_max(&self.activity) {
+            if self.assign[v] == 0 {
+                let neg = u32::from(self.saved_phase[v] < 0);
+                return Some(((v as u32) << 1) | neg);
+            }
+        }
+        None
+    }
+
+    fn solve(
+        &mut self,
+        orig_clauses: &[Vec<i32>],
+        deadline: Option<std::time::Instant>,
+        max_conflicts: u64,
+    ) -> SatOutcomeRaw {
+        // Initial BCP at level 0
+        if self.propagate().is_some() {
+            return SatOutcomeRaw::Unsat;
+        }
+
+        let mut conflicts: u64 = 0;
+        let mut conflicts_since_restart: u64 = 0;
+        let mut restart_idx: u32 = 1;
+        let mut restart_limit: u64 = 100 * luby(restart_idx);
+
+        loop {
+            if let Some(cid) = self.propagate() {
+                conflicts += 1;
+                conflicts_since_restart += 1;
+                if self.decision_level() == 0 {
+                    return SatOutcomeRaw::Unsat;
+                }
+                if conflicts >= max_conflicts
+                    || (conflicts & 63 == 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d))
+                {
+                    return SatOutcomeRaw::Timeout { conflicts };
+                }
+                let (learnt, bt_level) = self.analyze(cid);
+                self.backtrack(bt_level);
+                if learnt.len() == 1 {
+                    let ok = self.enqueue(learnt[0], usize::MAX);
+                    debug_assert!(ok);
+                } else {
+                    let new_cid = self.clauses.len();
+                    let l0 = learnt[0];
+                    let l1 = learnt[1];
+                    self.watches[l0 as usize].push(new_cid);
+                    self.watches[l1 as usize].push(new_cid);
+                    self.clauses.push(learnt);
+                    let ok = self.enqueue(l0, new_cid);
+                    debug_assert!(ok);
+                }
+                self.decay_vars();
+            } else {
+                if conflicts_since_restart >= restart_limit {
+                    self.backtrack(0);
+                    conflicts_since_restart = 0;
+                    restart_idx = restart_idx.saturating_add(1);
+                    restart_limit = 100 * luby(restart_idx);
+                    continue;
+                }
+                let Some(branch) = self.pick_branch_lit() else {
+                    // Verify every original clause for soundness before reporting SAT
+                    let model: Vec<bool> = self.assign.iter().map(|&a| a >= 0).collect();
+                    let verified = orig_clauses.iter().all(|cl| {
+                        cl.iter().any(|&lit| {
+                            let v = (lit.unsigned_abs() - 1) as usize;
+                            let val = model[v];
+                            if lit > 0 { val } else { !val }
+                        })
+                    });
+                    debug_assert!(verified, "CDCL returned invalid model!");
+                    return SatOutcomeRaw::Sat(model);
+                };
+                self.trail_lim.push(self.trail.len());
+                self.enqueue(branch, usize::MAX);
+            }
+        }
+    }
+}
+
+/// Solve a raw DIMACS-style CNF instance (1-indexed signed literals) with Pure-Rust CDCL.
+pub fn solve_cnf_cdcl(
+    num_vars: usize,
+    clauses: &[Vec<i32>],
+    deadline: Option<std::time::Instant>,
+    max_conflicts: u64,
+) -> SatOutcomeRaw {
+    if num_vars == 0 {
+        return if clauses.iter().any(Vec::is_empty) {
+            SatOutcomeRaw::Unsat
+        } else {
+            SatOutcomeRaw::Sat(Vec::new())
+        };
+    }
+    let mut solver = CdclSolver::new(num_vars);
+    for cl in clauses {
+        let packed: Vec<u32> = cl.iter().map(|&l| pack_lit(l)).collect();
+        if !solver.add_clause_raw(packed) {
+            return SatOutcomeRaw::Unsat;
+        }
+    }
+    solver.solve(clauses, deadline, max_conflicts)
+}
+
+/// Fast CDCL SAT solver respecting the active cooperative deadline and conflict cap.
+pub fn sat_solve_checked(expr: &BoolExpr) -> MathResult<Option<BTreeMap<String, bool>>> {
+    let mut tb = TseitinBuilder::new();
+    let root = tb.encode(expr);
+    tb.clauses.push(vec![root]);
+    let num_vars = (tb.next_id - 1) as usize;
+    match solve_cnf_cdcl(num_vars, &tb.clauses, crate::safety::current_deadline(), 250_000) {
+        SatOutcomeRaw::Sat(vals) => {
+            let mut model = BTreeMap::new();
+            for (name, id) in tb.var_to_id {
+                model.insert(name, vals[(id - 1) as usize]);
+            }
+            Ok(Some(model))
+        }
+        SatOutcomeRaw::Unsat => Ok(None),
+        SatOutcomeRaw::Timeout { conflicts } => Err(MathError::Safety(format!(
+            "SAT solver timed out after {conflicts} conflicts."
+        ))),
+    }
+}
+
+/// Fast CDCL SAT solver backed by 2-Watched Literals, 1-UIP learning, VSIDS, and Luby restarts.
 pub fn sat_solve(expr: &BoolExpr) -> Option<BTreeMap<String, bool>> {
     let mut tb = TseitinBuilder::new();
     let root = tb.encode(expr);
     tb.clauses.push(vec![root]);
     let num_vars = (tb.next_id - 1) as usize;
-    let mut assign = vec![0i8; num_vars + 1]; // 0 = unassigned, 1 = true, -1 = false
-    if dpll_vec(&tb.clauses, &mut assign) {
-        let mut model = BTreeMap::new();
-        for (name, id) in tb.var_to_id {
-            model.insert(name, assign[id as usize] > 0);
+    match solve_cnf_cdcl(num_vars, &tb.clauses, None, u64::MAX) {
+        SatOutcomeRaw::Sat(vals) => {
+            let mut model = BTreeMap::new();
+            for (name, id) in tb.var_to_id {
+                model.insert(name, vals[(id - 1) as usize]);
+            }
+            Some(model)
         }
-        Some(model)
-    } else {
-        None
+        SatOutcomeRaw::Unsat | SatOutcomeRaw::Timeout { .. } => None,
     }
-}
-
-fn dpll_vec(clauses: &[Vec<i32>], assign: &mut [i8]) -> bool {
-    let mut trail: Vec<usize> = Vec::new();
-    // Unit propagation loop
-    loop {
-        let mut propagated = false;
-        for cl in clauses {
-            let mut sat = false;
-            let mut unassigned_lit = 0i32;
-            let mut unassigned_cnt = 0usize;
-            for &lit in cl {
-                let v = lit.unsigned_abs() as usize;
-                let val = assign[v];
-                if val != 0 {
-                    if (lit > 0 && val > 0) || (lit < 0 && val < 0) {
-                        sat = true;
-                        break;
-                    }
-                } else {
-                    unassigned_lit = lit;
-                    unassigned_cnt += 1;
-                    if unassigned_cnt > 1 {
-                        break;
-                    }
-                }
-            }
-            if sat {
-                continue;
-            }
-            if unassigned_cnt == 0 {
-                for v in trail { assign[v] = 0; }
-                return false;
-            }
-            if unassigned_cnt == 1 {
-                let v = unassigned_lit.unsigned_abs() as usize;
-                assign[v] = if unassigned_lit > 0 { 1 } else { -1 };
-                trail.push(v);
-                propagated = true;
-            }
-        }
-        if !propagated {
-            break;
-        }
-    }
-
-    // Pick variable from the shortest unsatisfied clause (MOM heuristic -> huge speedup on bit-blasted circuits!)
-    let mut best_len = usize::MAX;
-    let mut branch_lit = 0i32;
-    for cl in clauses {
-        let mut sat = false;
-        let mut un_cnt = 0usize;
-        let mut first_un = 0i32;
-        for &lit in cl {
-            let v = lit.unsigned_abs() as usize;
-            let val = assign[v];
-            if val != 0 {
-                if (lit > 0 && val > 0) || (lit < 0 && val < 0) {
-                    sat = true;
-                    break;
-                }
-            } else {
-                if un_cnt == 0 { first_un = lit; }
-                un_cnt += 1;
-            }
-        }
-        if !sat && un_cnt > 0 && un_cnt < best_len {
-            best_len = un_cnt;
-            branch_lit = first_un;
-            if best_len == 2 {
-                break;
-            }
-        }
-    }
-
-    if branch_lit == 0 {
-        return true; // All clauses satisfied!
-    }
-
-    let bvar = branch_lit.unsigned_abs() as usize;
-    let first_pol = if branch_lit > 0 { 1i8 } else { -1i8 };
-    for pol in [first_pol, -first_pol] {
-        assign[bvar] = pol;
-        if dpll_vec(clauses, assign) {
-            return true;
-        }
-        assign[bvar] = 0;
-    }
-
-    for v in trail { assign[v] = 0; }
-    false
 }
 
 /// Quine-McCluskey minimization for <= 8 variables, returning minimal SOP string + CNF string.
@@ -694,8 +1091,8 @@ pub fn dispatch_logic(op: &str, params: &Value) -> MathResult<Value> {
                 .ok_or_else(|| MathError::Parse("Provide boolean 'expression'.".into()))?;
             let expr = parse_bool(s)?;
             let vars: Vec<String> = expr.vars().into_iter().collect();
-            let model = sat_solve(&expr);
-            let neg_model = sat_solve(&BoolExpr::Not(Box::new(expr.clone())));
+            let model = sat_solve_checked(&expr)?;
+            let neg_model = sat_solve_checked(&BoolExpr::Not(Box::new(expr.clone())))?;
             let is_sat = model.is_some();
             let is_tautology = neg_model.is_none();
             let is_contradiction = !is_sat;
@@ -770,7 +1167,7 @@ pub fn dispatch_logic(op: &str, params: &Value) -> MathResult<Value> {
             for p in premises.into_iter().rev() {
                 combined = BoolExpr::And(Box::new(p), Box::new(combined));
             }
-            let cex = sat_solve(&combined);
+            let cex = sat_solve_checked(&combined)?;
             Ok(json!({
                 "valid_entailment": cex.is_none(),
                 "counterexample": cex,
@@ -779,7 +1176,7 @@ pub fn dispatch_logic(op: &str, params: &Value) -> MathResult<Value> {
         "boolean_equivalent" => {
             let a = parse_bool(params["lhs"].as_str().ok_or_else(|| MathError::Parse("Provide 'lhs'.".into()))?)?;
             let b = parse_bool(params["rhs"].as_str().ok_or_else(|| MathError::Parse("Provide 'rhs'.".into()))?)?;
-            let cex = sat_solve(&BoolExpr::Xor(Box::new(a), Box::new(b)));
+            let cex = sat_solve_checked(&BoolExpr::Xor(Box::new(a), Box::new(b)))?;
             Ok(json!({
                 "equivalent": cex.is_none(),
                 "counterexample": cex,

@@ -557,7 +557,10 @@ pub fn solve_lra_conjunction(atoms: &[LinAtom]) -> MathResult<LraOutcome> {
     }
 
     // Dutertre-de Moura Simplex feasibility loop (Bland's rule for guaranteed termination!)
-    for _iter in 0..10_000 {
+    for iter in 0..10_000 {
+        if iter % 256 == 0 {
+            crate::safety::check_deadline("smt_lra")?;
+        }
         // Find smallest-index basic variable violating its lower or upper bound
         let mut viol: Option<(usize, bool)> = None; // (row_idx, violated_lower)
         let mut best_var = usize::MAX;
@@ -744,6 +747,7 @@ fn solve_branch_lia(
     int_vars: &BTreeSet<String>,
     depth: usize,
 ) -> MathResult<LraOutcome> {
+    crate::safety::check_deadline("smt_lra")?;
     if depth > 40 {
         return Err(MathError::Safety("LIA Branch-and-Bound depth limit (40) reached.".into()));
     }

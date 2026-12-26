@@ -329,3 +329,68 @@ fn test_mcp_http_server_framing_and_routing() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn test_mcp_stdio_concurrent_dispatch_no_head_of_line_blocking() {
+    use std::collections::HashMap;
+
+    let bin = env!("CARGO_BIN_EXE_quantummath-mcp");
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn quantummath-mcp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    // Send 4 requests back-to-back without waiting between writes
+    let reqs = [
+        json!({
+            "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+            "params": {
+                "name": "formal_verify",
+                "arguments": { "operation": "smt_bv", "bit_width": 16, "theorem": "(x + y) + z == x + (y + z)" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+            "params": {
+                "name": "formal_verify",
+                "arguments": { "operation": "smt_bv", "bit_width": 16, "theorem": "x + y == y + x" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 103, "method": "tools/call",
+            "params": { "name": "wolfram_eval", "arguments": { "expression": "1 + 1" } }
+        }),
+        json!({ "jsonrpc": "2.0", "id": 104, "method": "ping" }),
+    ];
+    for req in &reqs {
+        writeln!(stdin, "{req}").unwrap();
+    }
+    stdin.flush().unwrap();
+
+    let mut replies = HashMap::new();
+    for _ in 0..reqs.len() {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let val: Value = serde_json::from_str(&line).expect("atomic valid JSON-RPC line");
+        let id = val["id"].as_i64().unwrap();
+        replies.insert(id, val);
+    }
+
+    assert_eq!(replies.len(), 4);
+    assert!(replies.contains_key(&104));
+    let r101: Value = serde_json::from_str(replies[&101]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r101["result"]["status"], "PROVED");
+    let r102: Value = serde_json::from_str(replies[&102]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r102["result"]["status"], "PROVED");
+    let r103: Value = serde_json::from_str(replies[&103]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r103["exact"], "2");
+
+    drop(stdin);
+    let _ = child.wait();
+}
