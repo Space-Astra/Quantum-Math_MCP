@@ -40,10 +40,43 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
     writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).unwrap();
     stdin.flush().unwrap();
 
-    // 2. List tools -> verify all 22 tools registered (including formal_verify & lean_prove!)
+    // 2. List tools -> verify all 27 tools registered (including formal_verify, lean_prove, and 5 expanded engines!)
     let tools = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }));
     let tool_arr = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tool_arr.len(), 22);
+    assert_eq!(tool_arr.len(), 27);
+
+    // 2d. Call abstract_algebra and tensor_diffgeom over MCP stdio!
+    let aa = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 24,
+        "method": "tools/call",
+        "params": {
+            "name": "abstract_algebra",
+            "arguments": { "operation": "gf_poly", "sub_op": "is_irreducible", "p": 2, "a": [1, 1, 0, 1] }
+        }
+    }));
+    assert_eq!(aa["result"]["isError"], false);
+    let aa_payload: Value = serde_json::from_str(aa["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(aa_payload["result"]["is_irreducible"], true);
+
+    let td = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 25,
+        "method": "tools/call",
+        "params": {
+            "name": "tensor_diffgeom",
+            "arguments": {
+                "operation": "metric_geometry",
+                "coords": ["theta", "phi"],
+                "metric": [["r^2", "0"], ["0", "r^2*sin(theta)^2"]],
+                "evaluate_at": { "r": 2.0, "theta": 1.0, "phi": 0.0 }
+            }
+        }
+    }));
+    assert_eq!(td["result"]["isError"], false);
+    let td_payload: Value = serde_json::from_str(td["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let r_val = td_payload["result"]["numeric_eval"]["ricci_scalar"].as_f64().unwrap();
+    assert!((r_val - 0.5).abs() < 1e-10);
 
     // 2c. Call lean_prove over MCP stdio!
     let lp = send(&mut stdin, &mut reader, json!({
@@ -112,14 +145,160 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
 
     // 5. Resources & Prompts
     let res_list = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list" }));
-    assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 5);
+    assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 6);
 
     let res_read = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": { "uri": "qmath://guide/wolfram-syntax" } }));
     assert!(res_read["result"]["contents"][0]["text"].as_str().unwrap().contains("Integrate"));
 
     let p_list = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 7, "method": "prompts/list" }));
-    assert_eq!(p_list["result"]["prompts"].as_array().unwrap().len(), 5);
+    assert_eq!(p_list["result"]["prompts"].as_array().unwrap().len(), 6);
+
+    // 6. Resource templates & dynamic named session resource
+    let tpl_list = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 8, "method": "resources/templates/list" }));
+    let tpls = tpl_list["result"]["resourceTemplates"].as_array().unwrap();
+    assert!(tpls.iter().any(|t| t["uriTemplate"] == "qmath://session/{name}"));
+
+    let set_lab = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+            "name": "session_manage",
+            "arguments": { "operation": "define_var", "session": "lab", "name": "k_val", "value": "42" }
+        }
+    }));
+    assert_eq!(set_lab["result"]["isError"], false);
+
+    let lab_res = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "resources/read",
+        "params": { "uri": "qmath://session/lab" }
+    }));
+    let lab_json: Value = serde_json::from_str(lab_res["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(lab_json["session"], "lab");
+    assert_eq!(lab_json["variables"]["k_val"]["expr"], "42");
+
+    // 7. JSON-RPC 2.0 batch array support
+    let batch = send(&mut stdin, &mut reader, json!([
+        { "jsonrpc": "2.0", "id": 11, "method": "ping" },
+        { "jsonrpc": "2.0", "id": 12, "method": "tools/list", "params": {} }
+    ]));
+    let batch_arr = batch.as_array().expect("batch response array");
+    assert_eq!(batch_arr.len(), 2);
+    assert_eq!(batch_arr[0]["id"], 11);
+    assert_eq!(batch_arr[1]["id"], 12);
+    assert_eq!(batch_arr[1]["result"]["tools"].as_array().unwrap().len(), 27);
 
     drop(stdin);
+    let _ = child.wait();
+}
+
+#[test]
+fn test_mcp_http_server_framing_and_routing() {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    let port = {
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        l.local_addr().unwrap().port()
+    };
+    let addr = format!("127.0.0.1:{port}");
+    let bin = env!("CARGO_BIN_EXE_quantummath-mcp");
+
+    let mut child = Command::new(bin)
+        .args(["--http", &addr])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn quantummath-mcp --http");
+
+    // Wait briefly for listener to bind
+    let mut connected = false;
+    for _ in 0..40 {
+        if TcpStream::connect(&addr).is_ok() {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if !connected {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("HTTP server did not become ready at {addr}");
+    }
+
+    fn http_request(addr: &str, raw: &[u8]) -> (String, String) {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(raw).unwrap();
+        s.flush().unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        let (hdr, body) = resp.split_once("\r\n\r\n").unwrap_or((&resp, ""));
+        (hdr.to_string(), body.to_string())
+    }
+
+    // 1. GET /health
+    let (h, b) = http_request(&addr, b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(h.starts_with("HTTP/1.1 200 OK"), "hdr: {h}");
+    let hj: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(hj["status"], "ok");
+
+    // 2. OPTIONS /mcp
+    let (h, _) = http_request(&addr, b"OPTIONS /mcp HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(h.starts_with("HTTP/1.1 204 No Content"), "hdr: {h}");
+
+    // 3. POST /mcp initialize (2025-06-18)
+    let init_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "http-test", "version": "1.0" } }
+    }).to_string();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        init_body.len(),
+        init_body
+    );
+    let (h, b) = http_request(&addr, req.as_bytes());
+    assert!(h.starts_with("HTTP/1.1 200 OK"), "hdr: {h}");
+    let ij: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(ij["result"]["protocolVersion"], "2025-06-18");
+
+    // 4. POST /mcp wolfram_eval
+    let eval_body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "wolfram_eval", "arguments": { "expression": "2 + 3" } }
+    }).to_string();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        eval_body.len(),
+        eval_body
+    );
+    let (h, b) = http_request(&addr, req.as_bytes());
+    assert!(h.starts_with("HTTP/1.1 200 OK"), "hdr: {h}");
+    let ej: Value = serde_json::from_str(&b).unwrap();
+    let inner: Value = serde_json::from_str(ej["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["exact"], "5");
+
+    // 5. POST /mcp notification -> 202 Accepted
+    let notif_body = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        notif_body.len(),
+        notif_body
+    );
+    let (h, _) = http_request(&addr, req.as_bytes());
+    assert!(h.starts_with("HTTP/1.1 202 Accepted"), "hdr: {h}");
+
+    // 6. GET /unknown -> 404 Not Found
+    let (h, _) = http_request(&addr, b"GET /unknown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(h.starts_with("HTTP/1.1 404 Not Found"), "hdr: {h}");
+
+    let _ = child.kill();
     let _ = child.wait();
 }

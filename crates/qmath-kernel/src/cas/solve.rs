@@ -493,7 +493,7 @@ pub fn solve_system(
     if is_rat_linear {
         let sol_vec = solve_rat_linear_unique(&mut aug)?;
         let mut map = HashMap::new();
-        for (v, val) in vars.iter().zip(sol_vec.into_iter()) {
+        for (v, val) in vars.iter().zip(sol_vec) {
             map.insert(v.clone(), Expr::Rat(val));
         }
         return Ok((map, vec!["Solved linear system exactly via BigRational Gaussian elimination.".into()]));

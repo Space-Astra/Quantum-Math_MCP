@@ -83,9 +83,7 @@ pub fn solve_lp(
     let mut a_idx = n + slack_cols;
 
     for (i, (coeffs, rhs, kind)) in rows.iter().enumerate() {
-        for j in 0..n {
-            tab[i][j] = coeffs[j];
-        }
+        tab[i][..n].copy_from_slice(&coeffs[..n]);
         tab[i][rhs_col] = *rhs;
         match kind {
             -1 => {
@@ -110,8 +108,8 @@ pub fn solve_lp(
 
     // Phase 1: minimize sum of artificial variables if any exist
     if art_cols > 0 {
-        for j in (n + slack_cols)..total_vars {
-            tab[m][j] = 1.0;
+        for cell in &mut tab[m][(n + slack_cols)..total_vars] {
+            *cell = 1.0;
         }
         for i in 0..m {
             if basis[i] >= n + slack_cols {
@@ -204,8 +202,8 @@ fn simplex_pivot_loop(tab: &mut [Vec<f64>], basis: &mut [usize], n_vars: usize) 
 fn pivot(tab: &mut [Vec<f64>], prow: usize, pcol: usize) {
     let pv = tab[prow][pcol];
     let ncols = tab[0].len();
-    for j in 0..ncols {
-        tab[prow][j] /= pv;
+    for cell in &mut tab[prow][..ncols] {
+        *cell /= pv;
     }
     for i in 0..tab.len() {
         if i != prow && tab[i][pcol].abs() > 1e-15 {
@@ -337,11 +335,11 @@ pub fn nelder_mead(f: &dyn Fn(&[f64]) -> MathResult<f64>, x0: &[f64], max_iter: 
             } else {
                 // Shrink toward best
                 let best = simplex[0].0.clone();
-                for k in 1..=n {
+                for vertex in simplex.iter_mut().take(n + 1).skip(1) {
                     for j in 0..n {
-                        simplex[k].0[j] = best[j] + 0.5 * (simplex[k].0[j] - best[j]);
+                        vertex.0[j] = best[j] + 0.5 * (vertex.0[j] - best[j]);
                     }
-                    simplex[k].1 = f(&simplex[k].0)?;
+                    vertex.1 = f(&vertex.0)?;
                 }
             }
         }
@@ -390,8 +388,8 @@ pub fn cubic_spline_eval(xs: &[f64], ys: &[f64], queries: &[f64]) -> MathResult<
     let mut out = Vec::with_capacity(queries.len());
     for &xq in queries {
         let mut idx = 0usize;
-        for i in 0..(n - 1) {
-            if xq >= x[i] {
+        for (i, &xi) in x.iter().enumerate().take(n - 1) {
+            if xq >= xi {
                 idx = i;
             }
         }

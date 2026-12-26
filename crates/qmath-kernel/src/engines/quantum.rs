@@ -297,36 +297,62 @@ pub fn partial_trace_state(sv: &[C64], n: usize, keep_qubits: &[usize]) -> MathR
     if k == 0 || k > n {
         return Err(MathError::Dimension("keep_qubits must be non-empty subset of 0..n.".into()));
     }
-    let trace_qubits: Vec<usize> = (0..n).filter(|q| !keep_qubits.contains(q)).collect();
+    let mut seen = vec![false; n];
+    for &q in keep_qubits {
+        if q >= n {
+            return Err(MathError::Dimension(format!(
+                "Qubit index {q} out of range for {n}-qubit state (expected 0..{n})."
+            )));
+        }
+        if seen[q] {
+            return Err(MathError::Dimension(format!(
+                "Duplicate qubit index {q} in keep_qubits."
+            )));
+        }
+        seen[q] = true;
+    }
+    let trace_qubits: Vec<usize> = (0..n).filter(|&q| !seen[q]).collect();
     let dim_a = 1usize << k;
     let dim_b = 1usize << trace_qubits.len();
     let mut rho = DMatrix::<C64>::zeros(dim_a, dim_a);
 
-    let compose_idx = |a_bits: usize, b_bits: usize| -> usize {
-        let mut full = 0usize;
-        for (pos, &q) in keep_qubits.iter().enumerate() {
-            if (a_bits >> (k - 1 - pos)) & 1 == 1 {
-                full |= 1usize << (n - 1 - q);
+    let a_masks: Vec<usize> = (0..dim_a)
+        .map(|a_bits| {
+            let mut mask = 0usize;
+            for (pos, &q) in keep_qubits.iter().enumerate() {
+                if (a_bits >> (k - 1 - pos)) & 1 == 1 {
+                    mask |= 1usize << (n - 1 - q);
+                }
             }
-        }
-        let tb = trace_qubits.len();
-        for (pos, &q) in trace_qubits.iter().enumerate() {
-            if (b_bits >> (tb - 1 - pos)) & 1 == 1 {
-                full |= 1usize << (n - 1 - q);
+            mask
+        })
+        .collect();
+
+    let tb = trace_qubits.len();
+    let b_masks: Vec<usize> = (0..dim_b)
+        .map(|b_bits| {
+            let mut mask = 0usize;
+            for (pos, &q) in trace_qubits.iter().enumerate() {
+                if (b_bits >> (tb - 1 - pos)) & 1 == 1 {
+                    mask |= 1usize << (n - 1 - q);
+                }
             }
-        }
-        full
-    };
+            mask
+        })
+        .collect();
 
     for i in 0..dim_a {
-        for j in 0..dim_a {
+        let ai = a_masks[i];
+        for j in i..dim_a {
+            let aj = a_masks[j];
             let mut acc = c(0.0, 0.0);
-            for b in 0..dim_b {
-                let idx_i = compose_idx(i, b);
-                let idx_j = compose_idx(j, b);
-                acc += sv[idx_i] * sv[idx_j].conj();
+            for &bm in &b_masks {
+                acc += sv[ai | bm] * sv[aj | bm].conj();
             }
             rho[(i, j)] = acc;
+            if i != j {
+                rho[(j, i)] = acc.conj();
+            }
         }
     }
     Ok(rho)

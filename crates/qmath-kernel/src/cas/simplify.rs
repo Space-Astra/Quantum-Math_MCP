@@ -191,7 +191,7 @@ fn simplify_add(terms: &[Expr]) -> Expr {
     }
 
     // Sort nicely: higher-degree/symbolic terms first, constant last
-    out.sort_by(|a, b| term_order(a).cmp(&term_order(b)));
+    out.sort_by_key(term_order);
 
     if out.is_empty() {
         Expr::zero()
@@ -486,25 +486,25 @@ fn simplify_pow(base: &Expr, exp: &Expr) -> Expr {
     }
 
     // Float ^ numeric
-    if let Expr::Float(bf) = base {
-        if let Some(ev) = match exp {
+    if let Expr::Float(bf) = base
+        && let Some(ev) = match exp {
             Expr::Float(ef) => Some(ef.val()),
             Expr::Rat(r) => r.to_f64(),
             _ => None,
-        } {
-            let res = bf.val().powf(ev);
-            if res.is_finite() {
-                return Expr::float(res);
-            }
+        }
+    {
+        let res = bf.val().powf(ev);
+        if res.is_finite() {
+            return Expr::float(res);
         }
     }
 
     // (x^a)^b -> x^(a*b) when b is integer (always valid) or when a is integer & a*b is integer
-    if let Expr::Pow(inner_b, inner_e) = base {
-        if exp.as_i64().is_some() {
-            let new_e = simplify_mul(&[(**inner_e).clone(), exp.clone()]);
-            return simplify_pow(inner_b, &new_e);
-        }
+    if let Expr::Pow(inner_b, inner_e) = base
+        && exp.as_i64().is_some()
+    {
+        let new_e = simplify_mul(&[(**inner_e).clone(), exp.clone()]);
+        return simplify_pow(inner_b, &new_e);
     }
 
     // (a * b)^n -> a^n * b^n for integer n
@@ -525,7 +525,7 @@ fn extract_square_factor(mut n: u64) -> (u64, u64) {
     let mut outside = 1u64;
     let mut d = 2u64;
     while d * d <= n {
-        while n % (d * d) == 0 {
+        while n.is_multiple_of(d * d) {
             n /= d * d;
             outside *= d;
         }
@@ -708,8 +708,7 @@ fn simplify_call(name: &str, args: Vec<Expr>) -> Expr {
         }
         "binomial" if args.len() == 2 => {
             if let (Some(n), Some(k)) = (args[0].as_i64(), args[1].as_i64())
-                && n >= 0
-                && n <= 500
+                && (0..=500).contains(&n)
             {
                 if k < 0 || k > n {
                     return Expr::zero();
@@ -1232,17 +1231,17 @@ impl Poly {
         if cur.degree() >= 2 {
             let mut rem_sq = cur.clone();
             let g = rem_sq.gcd(&rem_sq.derivative());
-            if g.degree() >= 1 && g.degree() < rem_sq.degree() {
-                if let Ok((q, r)) = rem_sq.div_rem(&g)
-                    && r.is_zero()
-                {
-                    let (_, f1) = q.factor_over_q();
-                    let (_, f2) = g.factor_over_q();
-                    for (p, m) in f1.into_iter().chain(f2.into_iter()) {
-                        *factors.entry(p.monic().coeffs).or_insert(0) += m;
-                    }
-                    rem_sq = Poly::constant(BigRational::one());
+            if g.degree() >= 1
+                && g.degree() < rem_sq.degree()
+                && let Ok((q, r)) = rem_sq.div_rem(&g)
+                && r.is_zero()
+            {
+                let (_, f1) = q.factor_over_q();
+                let (_, f2) = g.factor_over_q();
+                for (p, m) in f1.into_iter().chain(f2) {
+                    *factors.entry(p.monic().coeffs).or_insert(0) += m;
                 }
+                rem_sq = Poly::constant(BigRational::one());
             }
             if rem_sq.degree() >= 1 {
                 *factors.entry(rem_sq.monic().coeffs).or_insert(0) += 1;
@@ -1308,7 +1307,7 @@ fn small_divisors(n: u64) -> Vec<u64> {
     let mut large = Vec::new();
     let mut d = 1u64;
     while d * d <= n {
-        if n % d == 0 {
+        if n.is_multiple_of(d) {
             small.push(d);
             if d * d != n {
                 large.push(n / d);
@@ -1595,8 +1594,8 @@ pub fn solve_rat_linear_unique(aug: &mut [Vec<BigRational>]) -> MathResult<Vec<B
         };
         aug.swap(col, p_row);
         let pv = aug[col][col].clone();
-        for c in col..=n {
-            aug[col][c] = &aug[col][c] / &pv;
+        for cell in &mut aug[col][col..=n] {
+            *cell = &*cell / &pv;
         }
         for r in 0..n {
             if r != col && !aug[r][col].is_zero() {

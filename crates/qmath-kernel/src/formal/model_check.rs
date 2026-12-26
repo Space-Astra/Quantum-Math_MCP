@@ -284,8 +284,8 @@ impl Kripke {
         }
         while let Some(u) = q.pop_front() {
             for &v in &self.adj[u] {
-                if !parent.contains_key(&v) {
-                    parent.insert(v, Some(u));
+                if let std::collections::hash_map::Entry::Vacant(e) = parent.entry(v) {
+                    e.insert(Some(u));
                     if targets.contains(&v) {
                         let mut path = Vec::new();
                         let mut cur = Some(v);

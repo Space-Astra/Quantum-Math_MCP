@@ -262,18 +262,23 @@ impl WParser {
     }
 
     fn parse_assign(&mut self) -> MathResult<WExpr> {
-        let lhs = self.parse_replace()?;
-        match self.peek() {
-            WTok::Set => {
-                self.next();
-                Ok(WExpr::Set(Box::new(lhs), Box::new(self.parse_assign()?)))
+        self.enter()?;
+        let res = (|| {
+            let lhs = self.parse_replace()?;
+            match self.peek() {
+                WTok::Set => {
+                    self.next();
+                    Ok(WExpr::Set(Box::new(lhs), Box::new(self.parse_assign()?)))
+                }
+                WTok::SetDelayed => {
+                    self.next();
+                    Ok(WExpr::SetDelayed(Box::new(lhs), Box::new(self.parse_assign()?)))
+                }
+                _ => Ok(lhs),
             }
-            WTok::SetDelayed => {
-                self.next();
-                Ok(WExpr::SetDelayed(Box::new(lhs), Box::new(self.parse_assign()?)))
-            }
-            _ => Ok(lhs),
-        }
+        })();
+        self.leave();
+        res
     }
 
     fn parse_replace(&mut self) -> MathResult<WExpr> {
@@ -287,13 +292,18 @@ impl WParser {
     }
 
     fn parse_rule(&mut self) -> MathResult<WExpr> {
-        let lhs = self.parse_rel()?;
-        if matches!(self.peek(), WTok::Arrow) {
-            self.next();
-            Ok(WExpr::Rule(Box::new(lhs), Box::new(self.parse_rule()?)))
-        } else {
-            Ok(lhs)
-        }
+        self.enter()?;
+        let res = (|| {
+            let lhs = self.parse_rel()?;
+            if matches!(self.peek(), WTok::Arrow) {
+                self.next();
+                Ok(WExpr::Rule(Box::new(lhs), Box::new(self.parse_rule()?)))
+            } else {
+                Ok(lhs)
+            }
+        })();
+        self.leave();
+        res
     }
 
     fn parse_rel(&mut self) -> MathResult<WExpr> {
@@ -363,11 +373,14 @@ impl WParser {
     }
 
     fn parse_unary(&mut self) -> MathResult<WExpr> {
-        match self.peek() {
+        self.enter()?;
+        let res = match self.peek() {
             WTok::Plus => { self.next(); self.parse_unary() }
-            WTok::Minus => { self.next(); Ok(WExpr::Neg(Box::new(self.parse_unary()?))) }
+            WTok::Minus => { self.next(); self.parse_unary().map(|e| WExpr::Neg(Box::new(e))) }
             _ => self.parse_pow(),
-        }
+        };
+        self.leave();
+        res
     }
 
     fn parse_pow(&mut self) -> MathResult<WExpr> {

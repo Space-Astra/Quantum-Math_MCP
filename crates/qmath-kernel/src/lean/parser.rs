@@ -554,10 +554,10 @@ pub fn parse_lean_script(script: &str, existing_globals: &[String]) -> MathResul
         }
         let decl = parse_single_decl(trimmed, &globals)?;
         match &decl {
-            Decl::Axiom { name, .. } | Decl::Def { name, .. } | Decl::Theorem { name, .. } => {
-                if !name.is_empty() && name != "_example" {
-                    globals.push(name.clone());
-                }
+            Decl::Axiom { name, .. } | Decl::Def { name, .. } | Decl::Theorem { name, .. }
+                if !name.is_empty() && name != "_example" =>
+            {
+                globals.push(name.clone());
             }
             _ => {}
         }

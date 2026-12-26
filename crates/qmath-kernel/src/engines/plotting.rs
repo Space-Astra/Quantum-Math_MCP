@@ -35,7 +35,7 @@ impl Canvas {
     fn new(w: usize, h: usize) -> Self {
         let mut rgba = vec![255u8; w * h * 4];
         // Clean off-white background #FAFAFC
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[0] = 250;
             px[1] = 251;
             px[2] = 253;
@@ -118,7 +118,7 @@ impl Canvas {
                         for sy in 0..scale {
                             for sx in 0..scale {
                                 self.blend_pixel(
-                                    x + (col as i32) * scale + sx,
+                                    x + col * scale + sx,
                                     y + (row as i32) * scale + sy,
                                     rgb,
                                     1.0,
@@ -170,20 +170,38 @@ fn hsv_to_rgb(h: f64, s: f64, v: f64) -> [u8; 3] {
 }
 
 fn save_plot_files(png_bytes: &[u8], svg: Option<&str>, name_hint: &str) -> (Option<String>, Option<String>) {
-    let dir = PathBuf::from("plots_output");
-    let _ = fs::create_dir_all(&dir);
+    let primary_dir = std::env::var_os("QMATH_PLOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("plots_output"));
+    let dir = if fs::create_dir_all(&primary_dir).is_ok() {
+        primary_dir
+    } else {
+        let fallback = std::env::temp_dir().join("quantummath_plots");
+        let _ = fs::create_dir_all(&fallback);
+        fallback
+    };
     let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
     let safe_name: String = name_hint
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .take(28)
         .collect();
-    let png_path = dir.join(format!("{safe_name}_{ts}.png"));
-    let saved_png = fs::write(&png_path, png_bytes)
-        .ok()
-        .map(|_| png_path.to_string_lossy().to_string());
+    let png_name = format!("{safe_name}_{ts}.png");
+    let mut png_path = dir.join(&png_name);
+    let saved_png = match fs::write(&png_path, png_bytes) {
+        Ok(()) => Some(png_path.to_string_lossy().to_string()),
+        Err(_) => {
+            let fallback = std::env::temp_dir().join("quantummath_plots");
+            let _ = fs::create_dir_all(&fallback);
+            png_path = fallback.join(&png_name);
+            fs::write(&png_path, png_bytes)
+                .ok()
+                .map(|_| png_path.to_string_lossy().to_string())
+        }
+    };
     let saved_svg = svg.and_then(|s| {
-        let p = dir.join(format!("{safe_name}_{ts}.svg"));
+        let out_dir = png_path.parent().unwrap_or(&dir);
+        let p = out_dir.join(format!("{safe_name}_{ts}.svg"));
         fs::write(&p, s).ok().map(|_| p.to_string_lossy().to_string())
     });
     (saved_png, saved_svg)
@@ -230,8 +248,7 @@ pub fn dispatch_plot(op: &str, params: &Value) -> MathResult<PlotOutput> {
     })
 }
 
-fn draw_frame_and_grid(
-    canvas: &mut Canvas,
+struct FrameSpec<'a> {
     pad_l: usize,
     pad_r: usize,
     pad_t: usize,
@@ -240,8 +257,21 @@ fn draw_frame_and_grid(
     xmax: f64,
     ymin: f64,
     ymax: f64,
-    title: &str,
-) {
+    title: &'a str,
+}
+
+fn draw_frame_and_grid(canvas: &mut Canvas, spec: &FrameSpec<'_>) {
+    let FrameSpec {
+        pad_l,
+        pad_r,
+        pad_t,
+        pad_b,
+        xmin,
+        xmax,
+        ymin,
+        ymax,
+        title,
+    } = *spec;
     let pw = (canvas.w - pad_l - pad_r) as f64;
     let ph = (canvas.h - pad_t - pad_b) as f64;
     // Plot interior white box
@@ -335,7 +365,7 @@ fn render_plot_2d(w: usize, h: usize, title: &str, params: &Value) -> MathResult
 
     let (pl, pr, pt, pb) = (68, 28, 48, 44);
     let mut canvas = Canvas::new(w, h);
-    draw_frame_and_grid(&mut canvas, pl, pr, pt, pb, xmin, xmax, ymin, ymax, title);
+    draw_frame_and_grid(&mut canvas, &FrameSpec { pad_l: pl, pad_r: pr, pad_t: pt, pad_b: pb, xmin, xmax, ymin, ymax, title });
 
     let pw = (w - pl - pr) as f64;
     let ph = (h - pt - pb) as f64;
@@ -413,7 +443,7 @@ fn render_parametric_2d(w: usize, h: usize, title: &str, params: &Value) -> Math
     xmin -= dx; xmax += dx; ymin -= dy; ymax += dy;
     let (pl, pr, pt, pb) = (68, 28, 48, 44);
     let mut canvas = Canvas::new(w, h);
-    draw_frame_and_grid(&mut canvas, pl, pr, pt, pb, xmin, xmax, ymin, ymax, title);
+    draw_frame_and_grid(&mut canvas, &FrameSpec { pad_l: pl, pad_r: pr, pad_t: pt, pad_b: pb, xmin, xmax, ymin, ymax, title });
     let pw = (w - pl - pr) as f64;
     let ph = (h - pt - pb) as f64;
     let map_x = |x: f64| pl as f64 + ((x - xmin) / (xmax - xmin)) * pw;
@@ -441,7 +471,7 @@ fn render_polar(w: usize, h: usize, title: &str, params: &Value) -> MathResult<(
     let lim = (max_r * 1.15).max(1.0);
     let (pl, pr, pt, pb) = (68, 28, 48, 44);
     let mut canvas = Canvas::new(w, h);
-    draw_frame_and_grid(&mut canvas, pl, pr, pt, pb, -lim, lim, -lim, lim, title);
+    draw_frame_and_grid(&mut canvas, &FrameSpec { pad_l: pl, pad_r: pr, pad_t: pt, pad_b: pb, xmin: -lim, xmax: lim, ymin: -lim, ymax: lim, title });
     let pw = (w - pl - pr) as f64;
     let ph = (h - pt - pb) as f64;
     let map_x = |x: f64| pl as f64 + ((x + lim) / (2.0 * lim)) * pw;
@@ -461,7 +491,7 @@ fn render_complex_domain(w: usize, h: usize, title: &str, params: &Value) -> Mat
     let ymax = params["y_max"].as_f64().unwrap_or(3.0);
     let (pl, pr, pt, pb) = (64, 24, 48, 40);
     let mut canvas = Canvas::new(w, h);
-    draw_frame_and_grid(&mut canvas, pl, pr, pt, pb, xmin, xmax, ymin, ymax, title);
+    draw_frame_and_grid(&mut canvas, &FrameSpec { pad_l: pl, pad_r: pr, pad_t: pt, pad_b: pb, xmin, xmax, ymin, ymax, title });
     let pw = w - pl - pr;
     let ph = h - pt - pb;
     let mut env = HashMap::with_capacity(1);
@@ -491,7 +521,7 @@ fn render_implicit_contour(w: usize, h: usize, title: &str, params: &Value) -> M
     let ymax = params["y_max"].as_f64().unwrap_or(4.0);
     let (pl, pr, pt, pb) = (64, 24, 48, 40);
     let mut canvas = Canvas::new(w, h);
-    draw_frame_and_grid(&mut canvas, pl, pr, pt, pb, xmin, xmax, ymin, ymax, title);
+    draw_frame_and_grid(&mut canvas, &FrameSpec { pad_l: pl, pad_r: pr, pad_t: pt, pad_b: pb, xmin, xmax, ymin, ymax, title });
     let pw = w - pl - pr;
     let ph = h - pt - pb;
     let mut vals = vec![0.0_f64; pw * ph];
@@ -531,7 +561,7 @@ fn render_vector_field(w: usize, h: usize, title: &str, params: &Value) -> MathR
     let ymax = params["y_max"].as_f64().unwrap_or(4.0);
     let (pl, pr, pt, pb) = (68, 28, 48, 44);
     let mut canvas = Canvas::new(w, h);
-    draw_frame_and_grid(&mut canvas, pl, pr, pt, pb, xmin, xmax, ymin, ymax, title);
+    draw_frame_and_grid(&mut canvas, &FrameSpec { pad_l: pl, pad_r: pr, pad_t: pt, pad_b: pb, xmin, xmax, ymin, ymax, title });
     let pw = (w - pl - pr) as f64;
     let ph = (h - pt - pb) as f64;
     let grid = 16usize;
@@ -571,9 +601,9 @@ fn render_surface_3d(w: usize, h: usize, title: &str, params: &Value) -> MathRes
     let mut zgrid = vec![vec![0.0_f64; n]; n];
     let (mut zmin, mut zmax) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut env = HashMap::with_capacity(2);
-    for iy in 0..n {
+    for (iy, row) in zgrid.iter_mut().enumerate().take(n) {
         let y = ymin + (ymax - ymin) * (iy as f64) / ((n - 1) as f64);
-        for ix in 0..n {
+        for (ix, cell) in row.iter_mut().enumerate().take(n) {
             let x = xmin + (xmax - xmin) * (ix as f64) / ((n - 1) as f64);
             env.insert("x".into(), x);
             env.insert("y".into(), y);
@@ -581,7 +611,7 @@ fn render_surface_3d(w: usize, h: usize, title: &str, params: &Value) -> MathRes
             if z.is_finite() {
                 zmin = zmin.min(z);
                 zmax = zmax.max(z);
-                zgrid[iy][ix] = z;
+                *cell = z;
             }
         }
     }
@@ -638,7 +668,7 @@ fn render_histogram(w: usize, h: usize, title: &str, params: &Value) -> MathResu
     let ymax = (*counts.iter().max().unwrap_or(&1) as f64) * 1.12;
     let (pl, pr, pt, pb) = (68, 28, 48, 44);
     let mut canvas = Canvas::new(w, h);
-    draw_frame_and_grid(&mut canvas, pl, pr, pt, pb, xmin, xmax, 0.0, ymax, title);
+    draw_frame_and_grid(&mut canvas, &FrameSpec { pad_l: pl, pad_r: pr, pad_t: pt, pad_b: pb, xmin, xmax, ymin: 0.0, ymax, title });
     let pw = (w - pl - pr) as f64;
     let ph = (h - pt - pb) as f64;
     let bw = pw / (bins as f64);

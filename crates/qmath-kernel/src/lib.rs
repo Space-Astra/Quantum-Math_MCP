@@ -36,8 +36,9 @@ use crate::cas::solve::{
     solve_linear_diophantine, solve_system,
 };
 use crate::engines::{
-    calculus_num, geometry, graphs, linalg, logic, number_theory, optimization, plotting,
-    precision, quantum, stats, units,
+    abstract_algebra, calculus_num, game_information, geometry, graphs, linalg, logic,
+    number_theory, optimization, pde_dynamical, plotting, precision, quantum, signal_control,
+    stats, tensor_diffgeom, units,
 };
 use crate::response::KernelResponse;
 use crate::safety::{MathError, MathResult};
@@ -71,7 +72,7 @@ impl QuantumMathKernel {
         Ok(self.sessions.with_session(session_name, |s| s.apply_env(&parsed)))
     }
 
-    /// Unified tool dispatcher: routes all 20 QuantumMath MCP tools to the Rust kernel!
+    /// Unified tool dispatcher: routes all 27 QuantumMath MCP tools to the Rust kernel!
     pub fn dispatch(&self, tool: &str, args: &Value) -> KernelResponse {
         let start = Instant::now();
         let res = match tool {
@@ -94,20 +95,25 @@ impl QuantumMathKernel {
             "calculus_integrate" => self.tool_integrate(args, start),
             "calculus_limits_series" => self.tool_limits_series(args, start),
             "diff_equations" => self.tool_diff_equations(args, start),
-            "linear_algebra" => self.wrap_engine("linear_algebra", args, start, |op, p| linalg::dispatch_linalg(op, p)),
+            "linear_algebra" => self.wrap_engine("linear_algebra", args, start, linalg::dispatch_linalg),
             "precision_special" => self.tool_precision(args, start),
-            "number_theory" => self.wrap_engine("number_theory", args, start, |op, p| number_theory::dispatch_number_theory(op, p)),
-            "discrete_graph" => self.wrap_engine("discrete_graph", args, start, |op, p| graphs::dispatch_graph(op, p)),
-            "probability_stats" => self.wrap_engine("probability_stats", args, start, |op, p| stats::dispatch_stats(op, p)),
-            "optimization_numeric" => self.wrap_engine("optimization_numeric", args, start, |op, p| optimization::dispatch_optimization(op, p)),
-            "logic_theorem_prover" => self.wrap_engine("logic_theorem_prover", args, start, |op, p| logic::dispatch_logic(op, p)),
-            "quantum_math" => self.wrap_engine("quantum_math", args, start, |op, p| quantum::dispatch_quantum(op, p)),
-            "geometry_coords" => self.wrap_engine("geometry_coords", args, start, |op, p| geometry::dispatch_geometry(op, p)),
-            "units_constants" => self.wrap_engine("units_constants", args, start, |op, p| units::dispatch_units(op, p)),
+            "number_theory" => self.wrap_engine("number_theory", args, start, number_theory::dispatch_number_theory),
+            "discrete_graph" => self.wrap_engine("discrete_graph", args, start, graphs::dispatch_graph),
+            "probability_stats" => self.wrap_engine("probability_stats", args, start, stats::dispatch_stats),
+            "optimization_numeric" => self.wrap_engine("optimization_numeric", args, start, optimization::dispatch_optimization),
+            "logic_theorem_prover" => self.wrap_engine("logic_theorem_prover", args, start, logic::dispatch_logic),
+            "quantum_math" => self.wrap_engine("quantum_math", args, start, quantum::dispatch_quantum),
+            "geometry_coords" => self.wrap_engine("geometry_coords", args, start, geometry::dispatch_geometry),
+            "units_constants" => self.wrap_engine("units_constants", args, start, units::dispatch_units),
             "math_plot" => self.tool_plot(args, start),
             "formula_convert" => self.tool_converter(args, start),
-            "formal_verify" => self.wrap_engine("formal_verify", args, start, |op, p| formal::dispatch_formal(op, p)),
+            "formal_verify" => self.wrap_engine("formal_verify", args, start, formal::dispatch_formal),
             "lean_prove" => self.wrap_engine("lean_prove", args, start, |op, p| self.lean.dispatch(op, p)),
+            "abstract_algebra" => self.wrap_engine("abstract_algebra", args, start, abstract_algebra::dispatch_abstract_algebra),
+            "tensor_diffgeom" => self.wrap_engine("tensor_diffgeom", args, start, tensor_diffgeom::dispatch_tensor_diffgeom),
+            "game_information" => self.wrap_engine("game_information", args, start, game_information::dispatch_game_info),
+            "signal_control" => self.wrap_engine("signal_control", args, start, signal_control::dispatch_signal_control),
+            "pde_dynamical" => self.wrap_engine("pde_dynamical", args, start, pde_dynamical::dispatch_pde_dynamical),
             other => Err(MathError::Unsupported(format!("Unknown tool '{other}'."))),
         };
 
@@ -553,11 +559,19 @@ impl QuantumMathKernel {
                 let mut bounds = Vec::new();
                 for item in b_arr {
                     let arr = item.as_array().ok_or_else(|| MathError::Parse("Each bound must be [var, lo, hi].".into()))?;
-                    bounds.push((
-                        arr[0].as_str().unwrap_or("x").to_string(),
-                        arr[1].as_f64().unwrap_or(0.0),
-                        arr[2].as_f64().unwrap_or(1.0),
-                    ));
+                    if arr.len() < 3 {
+                        return Err(MathError::Parse("Each bound must be [var, lo, hi].".into()));
+                    }
+                    let var_name = arr[0]
+                        .as_str()
+                        .ok_or_else(|| MathError::Parse("Bound variable name must be a string.".into()))?;
+                    let lo = arr[1]
+                        .as_f64()
+                        .ok_or_else(|| MathError::Parse("Bound lower limit must be a number.".into()))?;
+                    let hi = arr[2]
+                        .as_f64()
+                        .ok_or_else(|| MathError::Parse("Bound upper limit must be a number.".into()))?;
+                    bounds.push((var_name.to_string(), lo, hi));
                 }
                 let samples = args["samples"].as_u64().unwrap_or(50_000) as usize;
                 let seed = args["seed"].as_u64().unwrap_or(42);

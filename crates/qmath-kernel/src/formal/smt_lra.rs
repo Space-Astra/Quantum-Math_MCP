@@ -659,11 +659,11 @@ pub fn solve_lra_conjunction(atoms: &[LinAtom]) -> MathResult<LraOutcome> {
         // Pivot tableau: swap basic[row_idx] and nonbasic[col_idx]
         let inv_a = a_ij.recip();
         // Solve row_idx for nbvar: nbvar = (1/a_ij)*bvar - sum_{k!=col} (a_{row,k}/a_ij)*x_k
-        for k in 0..nonbasic.len() {
+        for (k, cell) in tab[row_idx].iter_mut().enumerate().take(nonbasic.len()) {
             if k == col_idx {
-                tab[row_idx][k] = inv_a.clone();
+                *cell = inv_a.clone();
             } else {
-                tab[row_idx][k] = -&tab[row_idx][k] * &inv_a;
+                *cell = -&*cell * &inv_a;
             }
         }
         // Substitute into all other rows
@@ -704,13 +704,14 @@ fn instantiate_delta(
                 }
             }
         }
-        if let Some(ref hi) = upper[i] {
-            if val[i].r < hi.r && val[i].d > hi.d {
-                let bound = (&hi.r - &val[i].r) / (&val[i].d - &hi.d);
-                let cand = &bound * &half;
-                if cand < delta && cand.is_positive() {
-                    delta = cand;
-                }
+        if let Some(ref hi) = upper[i]
+            && val[i].r < hi.r
+            && val[i].d > hi.d
+        {
+            let bound = (&hi.r - &val[i].r) / (&val[i].d - &hi.d);
+            let cand = &bound * &half;
+            if cand < delta && cand.is_positive() {
+                delta = cand;
             }
         }
     }

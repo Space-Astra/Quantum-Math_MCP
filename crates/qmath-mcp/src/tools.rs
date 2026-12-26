@@ -1,9 +1,13 @@
-//! Complete MCP Tool Definitions (20 high-cohesion Wolfram-inspired tools) with JSON Schemas.
+//! Complete MCP Tool Definitions (27 high-cohesion Wolfram-inspired tools) with JSON Schemas.
+
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 
-pub fn list_tools_json() -> Vec<Value> {
-    vec![
+pub fn list_tools_json() -> &'static [Value] {
+    static TOOLS: OnceLock<Vec<Value>> = OnceLock::new();
+    TOOLS.get_or_init(|| {
+        vec![
         json!({
             "name": "wolfram_eval",
             "description": "Flagship Wolfram Language & Wolfram|Alpha-style universal math evaluator powered by the Rust kernel. Accepts Wolfram Language syntax (e.g. `Integrate[Sin[x]^2, {x, 0, Pi}]`, `Solve[x^2 - 5x + 6 == 0, x]`, `D[Exp[x]*Sin[x], x]`, `N[Pi, 100]`, `Eigenvalues[{{1,2},{3,4}}]`, `FactorInteger[2026]`, `PrimeQ[997]`, `Series[Exp[x], {x, 0, 6}]`, `Limit[Sin[x]/x, x -> 0]`, `Sum[1/k^2, {k, 1, Infinity}]`), LaTeX (`\\frac{x^2-1}{x-1}`), or standard math (`2x^2 + 3x - 5`). Supports stateful session assignments (`a = 5`, `f[x_] := x^2 + 1`), output references (`%`, `%1`), and returns Wolfram|Alpha-style structured Pods (Exact, Decimal, LaTeX, Wolfram, Roots, Derivative, Integral, Factorizations).",
@@ -575,5 +579,199 @@ pub fn list_tools_json() -> Vec<Value> {
                 "required": ["operation"]
             }
         }),
-    ]
+        json!({
+            "name": "abstract_algebra",
+            "description": "Abstract Algebra, Finite Fields & Coding Theory: (1) `permutation_ops`: S_n cycles, parity/sign, order, power, compose, subgroup generation; (2) `group_analyze`: finite group Cayley table axioms, abelian/cyclic/generators, element orders, center Z(G) (Z_n, D_n, S_3, V_4, Q_8 or custom); (3) `gf_poly`: GF(p)[x] arithmetic, GCD/ExtGCD, pow_mod, Rabin irreducibility test, roots; (4) `gf_field`: GF(p^n) extension field arithmetic, inverse, power, multiplicative order, primitivity; (5) `gf_matrix`: exact GF(p) RREF, det, rank, inverse, solve, nullspace; (6) `linear_code`: [n,k,d] linear codes over GF(p), parity-check H, exact min distance, syndrome/nearest-codeword decoding.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["permutation_ops", "group_analyze", "gf_poly", "gf_field", "gf_matrix", "linear_code"]
+                    },
+                    "sub_op": { "type": "string", "description": "Sub-operation (e.g. analyze/compose/inverse/power/subgroup; add/sub/mul/div_rem/gcd/extended_gcd/pow_mod/is_irreducible/roots; inv/pow/order/is_primitive; rref/det/rank/inverse/solve/nullspace)." },
+                    "perm": { "type": "array", "items": { "type": "integer" }, "description": "1-based permutation array e.g. [2, 3, 1]." },
+                    "perm_b": { "type": "array" },
+                    "cycles": { "type": "array", "description": "Disjoint cycles e.g. [[1,2,3]]." },
+                    "generators": { "type": "array", "description": "Generator permutations for subgroup." },
+                    "degree": { "type": "integer" },
+                    "power": { "type": "integer" },
+                    "standard_group": { "type": "string", "description": "Z_n, D_n, S_3, V_4, or Q_8." },
+                    "n": { "type": "integer" },
+                    "cayley_table": { "type": "array" },
+                    "labels": { "type": "array", "items": { "type": "string" } },
+                    "p": { "type": ["integer", "string"], "description": "Prime modulus p (default: 2 for codes/GF)." },
+                    "a": { "type": "array", "items": { "type": "integer" }, "description": "Ascending-degree polynomial/field element over GF(p)." },
+                    "b": { "type": "array", "items": { "type": "integer" } },
+                    "poly_mod": { "type": "array", "items": { "type": "integer" } },
+                    "modulus_poly": { "type": "array", "items": { "type": "integer" } },
+                    "exp": { "type": "integer" },
+                    "matrix": { "type": "array" },
+                    "vector": { "type": "array", "items": { "type": "integer" } },
+                    "generator_matrix": { "type": "array" },
+                    "received": { "type": "array", "items": { "type": "integer" } }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "tensor_diffgeom",
+            "description": "Tensor Calculus, Riemannian / Differential Geometry & ND-Tensor Operations: (1) `metric_geometry`: symbolic inverse metric g^{μν}, det(g), Christoffel symbols Γ^λ_{μν}, Riemann R^ρ_{σμν}, Ricci tensor/scalar, Einstein tensor G_{μν}, and numeric Kretschmann scalar K; (2) `curve_frenet`: symbolic & numeric Frenet-Serret frame (T, N, B), curvature κ, torsion τ, and arc length; (3) `surface_forms`: First (E,F,G) & Second (L,M,N) fundamental forms, Gaussian K, Mean H, principal curvatures; (4) `tensor_ops`: ND-tensor einsum contraction, outer product, axis trace, symmetrization & antisymmetrization.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["metric_geometry", "curve_frenet", "surface_forms", "tensor_ops"]
+                    },
+                    "coords": { "type": "array", "items": { "type": "string" }, "description": "Coordinate names (1..=4) e.g. [\"r\",\"theta\"]." },
+                    "metric": { "type": "array", "description": "Square array of symbolic metric expressions g_{μν}." },
+                    "compute_riemann": { "type": "boolean", "description": "Compute Riemann, Ricci, Einstein tensors (default: true)." },
+                    "evaluate_at": { "description": "Object {coord: number} for metric/surface or scalar t for curve_frenet." },
+                    "curve": { "type": "array", "items": { "type": "string" }, "description": "2D or 3D parametric curve [x(t), y(t), z(t)]." },
+                    "parameter": { "type": "string" },
+                    "arc_length_range": { "type": "array", "items": { "type": "number" } },
+                    "surface": { "type": "array", "items": { "type": "string" }, "description": "3D parametric surface [x(u,v), y(u,v), z(u,v)]." },
+                    "u_var": { "type": "string" },
+                    "v_var": { "type": "string" },
+                    "sub_op": { "type": "string", "enum": ["einsum", "outer", "contract", "symmetrize", "antisymmetrize"] },
+                    "equation": { "type": "string", "description": "Einsum equation e.g. 'ij,jk->ik'." },
+                    "tensors": { "type": "array" },
+                    "tensor": { "type": "array" },
+                    "axes": { "type": "array", "items": { "type": "integer" } }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "game_information",
+            "description": "Information Theory & Game Theory: (1) `entropy`: Shannon, max, normalized, perplexity, min/collision & Rényi entropy; (2) `divergence`: KL, Jensen-Shannon divergence/distance, cross-entropy, TV, Hellinger, Bhattacharyya; (3) `mutual_info`: joint P(X,Y) marginals, conditional entropies, I(X;Y), NMI, VI; (4) `channel_capacity`: Blahut-Arimoto DMC capacity & optimal input distribution; (5) `huffman_code`: deterministic optimal prefix-free Huffman coding; (6) `zero_sum_game`: saddle points & LP minimax mixed equilibrium; (7) `nash_equilibrium`: bimatrix pure Nash, IESDS elimination, exact BigRational mixed support enumeration; (8) `shapley_value`: cooperative TU-game Shapley values & Core check.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["entropy", "divergence", "mutual_info", "channel_capacity", "huffman_code", "zero_sum_game", "nash_equilibrium", "shapley_value"]
+                    },
+                    "probs": { "type": "array", "items": { "type": "number" } },
+                    "p": { "type": "array", "items": { "type": "number" } },
+                    "q": { "type": "array", "items": { "type": "number" } },
+                    "base": { "type": "number", "description": "Logarithm base (default: 2.0)." },
+                    "alpha": { "type": "number", "description": "Rényi entropy order alpha." },
+                    "joint": { "type": "array" },
+                    "transition_matrix": { "type": "array" },
+                    "tolerance": { "type": "number" },
+                    "max_iters": { "type": "integer" },
+                    "weights": { "description": "Object {sym: weight} or array of weights for Huffman coding." },
+                    "encode_symbols": { "type": "array" },
+                    "payoff_matrix": { "type": "array" },
+                    "payoff_a": { "type": "array" },
+                    "payoff_b": { "type": "array" },
+                    "players": { "type": "array", "items": { "type": "string" } },
+                    "characteristic_fn": { "type": "object", "description": "Map comma-separated coalitions e.g. {'A,B': 1} to values." }
+                },
+                "required": ["operation"]
+            }
+        }),
+        {
+            let mut props = serde_json::Map::new();
+            let p1 = json!({
+                "operation": {
+                    "type": "string",
+                    "enum": ["convolution", "spectral_analysis", "digital_filter", "control_system", "kalman_filter"]
+                },
+                "sub_op": { "type": "string", "description": "For digital_filter: fir_design/butterworth_2nd/apply/freq_response. For control_system: routh_hurwitz/transfer_analysis/bode/state_space." },
+                "x": { "type": "array", "items": { "type": "number" } },
+                "y": { "type": "array", "items": { "type": "number" } },
+                "mode": { "type": "string", "enum": ["full", "same", "valid", "circular", "cross_correlate", "autocorrelate"] },
+                "max_lag": { "type": "integer" },
+                "signal": { "type": "array", "items": { "type": "number" } },
+                "sample_rate": { "type": "number" },
+                "window": { "type": "string", "enum": ["hann", "hamming", "blackman", "rect"] },
+                "segment_len": { "type": "integer" },
+                "top_k": { "type": "integer" },
+                "filter_type": { "type": "string", "enum": ["lowpass", "highpass", "bandpass"] },
+                "num_taps": { "type": "integer" },
+                "cutoff": { "type": "number" },
+                "high_cutoff": { "type": "number" },
+                "b": { "type": "array", "items": { "type": "number" } },
+                "a": { "type": "array", "items": { "type": "number" } },
+                "zero_phase": { "type": "boolean" },
+                "n_freqs": { "type": "integer" }
+            });
+            let p2 = json!({
+                "num": { "type": "array", "description": "Numerator coeffs (descending powers of s)." },
+                "den": { "type": "array", "description": "Denominator coeffs (descending powers of s)." },
+                "t_final": { "type": "number" },
+                "steps": { "type": "integer" },
+                "w_min": { "type": "number" },
+                "w_max": { "type": "number" },
+                "n_points": { "type": "integer" },
+                "A": { "type": "array" }, "B": { "type": "array" }, "C": { "type": "array" }, "D": { "type": "array" },
+                "F": { "type": "array" }, "H": { "type": "array" }, "Q": { "type": "array" }, "R": { "type": "array" },
+                "x0": { "type": "array", "items": { "type": "number" } },
+                "P0": { "type": "array" },
+                "measurements": { "type": "array" },
+                "controls": { "type": "array" }
+            });
+            if let Value::Object(m) = p1 { props.extend(m); }
+            if let Value::Object(m) = p2 { props.extend(m); }
+            json!({
+                "name": "signal_control",
+                "description": "Signal Processing, Digital Filters, Control Theory & Kalman Filtering: (1) `convolution`: full/same/valid/circular convolution, cross-correlation, ACF & Levinson-Durbin PACF; (2) `spectral_analysis`: windowed FFT / Welch PSD, peaks, centroid, bandwidth; (3) `digital_filter`: windowed-sinc FIR, 2nd-order Butterworth IIR biquad, lfilter/filtfilt, frequency response; (4) `control_system`: exact BigRational Routh-Hurwitz, transfer function poles/zeros/step response, Bode plot & margins, state-space controllability/observability; (5) `kalman_filter`: discrete-time linear Kalman filter with log-likelihood.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": Value::Object(props),
+                    "required": ["operation"]
+                }
+            })
+        },
+        {
+            let mut props = serde_json::Map::new();
+            let p1 = json!({
+                "operation": {
+                    "type": "string",
+                    "enum": ["heat_1d", "wave_1d", "poisson_2d", "dynamical_system", "discrete_map"]
+                },
+                "sub_op": { "type": "string", "enum": ["stability", "lyapunov"] },
+                "alpha": { "type": "number" },
+                "c": { "type": "number" },
+                "x_min": { "type": "number" }, "x_max": { "type": "number" },
+                "y_min": { "type": "number" }, "y_max": { "type": "number" },
+                "t_final": { "type": "number" },
+                "nx": { "type": "integer" }, "ny": { "type": "integer" }, "nt": { "type": "integer" },
+                "bc_left": { "type": "number" }, "bc_right": { "type": "number" },
+                "bc_bottom": { "type": "number" }, "bc_top": { "type": "number" },
+                "bc_expr": { "type": "string" }
+            });
+            let p2 = json!({
+                "initial_expr": { "type": "string" },
+                "initial_u": { "type": "string" }, "initial_v": { "type": "string" },
+                "rhs_expr": { "type": "string" },
+                "tolerance": { "type": "number" }, "max_iters": { "type": "integer" },
+                "rhs": { "type": "array", "items": { "type": "string" } },
+                "state_vars": { "type": "array", "items": { "type": "string" } },
+                "fixed_point": { "type": "array", "items": { "type": "number" } },
+                "initial_state": { "type": "array", "items": { "type": "number" } },
+                "dt": { "type": "number" }, "t_total": { "type": "number" }, "transient": { "type": "number" },
+                "expression": { "type": "string" },
+                "variable": { "type": "string" },
+                "x0": { "type": "number" },
+                "steps": { "type": "integer" },
+                "bifurcation": { "type": "object", "description": "{param, start, end, samples}" }
+            });
+            if let Value::Object(m) = p1 { props.extend(m); }
+            if let Value::Object(m) = p2 { props.extend(m); }
+            json!({
+                "name": "pde_dynamical",
+                "description": "Partial Differential Equations & Nonlinear Dynamical Systems / Chaos: (1) `heat_1d`: Crank-Nicolson 1D heat equation u_t = α u_xx via Thomas tridiagonal solver; (2) `wave_1d`: 1D wave equation u_tt = c² u_xx (leapfrog with CFL enforcement); (3) `poisson_2d`: 2D Poisson/Laplace equation u_xx + u_yy = f(x,y) via optimal-ω SOR; (4) `dynamical_system`: fixed-point symbolic Jacobian stability, 2D phase portrait classification & RK4 maximal Lyapunov exponent; (5) `discrete_map`: 1D map orbit, exact Lyapunov exponent (symbolic f'), period detection & bifurcation sweep.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": Value::Object(props),
+                    "required": ["operation"]
+                }
+            })
+        },
+        ]
+    })
 }

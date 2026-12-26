@@ -358,7 +358,7 @@ pub fn try_prove_quadratic_sos(expr: &Expr, vars: &[String], strict: bool) -> Op
                 Expr::Sym(s) => var_list.push(*var_idx.get(s.as_str())?),
                 Expr::Pow(b, e) => {
                     let deg = e.as_i64()?;
-                    if deg < 0 || deg > 2 { return None; }
+                    if !(0..=2).contains(&deg) { return None; }
                     let Expr::Sym(s) = b.as_ref() else { return None };
                     let idx = *var_idx.get(s.as_str())?;
                     for _ in 0..deg { var_list.push(idx); }
@@ -406,13 +406,13 @@ pub fn try_prove_quadratic_sos(expr: &Expr, vars: &[String], strict: bool) -> Op
         }
         if r[k][k].is_zero() {
             // If diagonal is 0, any nonzero off-diagonal makes the form indefinite!
-            for j in (k + 1)..m {
-                if !r[k][j].is_zero() {
+            for (j, entry) in r[k].iter().enumerate().take(m).skip(k + 1) {
+                if !entry.is_zero() {
                     return Some(json!({
                         "status": "REFUTED",
                         "valid": false,
                         "method": "exact_quadratic_sos_gram_matrix",
-                        "reason": format!("Zero diagonal Q[{k},{k}] = 0 with nonzero off-diagonal Q[{k},{j}] = {} proves form is indefinite (unbounded below).", r[k][j]),
+                        "reason": format!("Zero diagonal Q[{k},{k}] = 0 with nonzero off-diagonal Q[{k},{j}] = {} proves form is indefinite (unbounded below).", entry),
                     }));
                 }
             }

@@ -4,6 +4,7 @@
 //! symbolic assumptions (`x: real, positive`), and `In[k]`/`Out[k]`/`%`/`%k` history.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use chrono::Utc;
 use parking_lot::RwLock;
@@ -12,7 +13,7 @@ use serde_json::Value;
 
 use crate::cas::expr::Expr;
 use crate::cas::format::{to_latex, to_pretty, to_wolfram};
-use crate::safety::{MathError, MathResult};
+use crate::safety::{MAX_AST_NODES, MathError, MathResult};
 
 pub const VALID_ASSUMPTIONS: &[&str] = &[
     "real",
@@ -131,12 +132,12 @@ impl MathSession {
         }
     }
 
-    /// Expand session variables and user-defined functions inside an expression (with recursion guard).
+    /// Expand session variables and user-defined functions inside an expression (with recursion & blowup guards).
     pub fn apply_env(&self, expr: &Expr) -> Expr {
         let mut current = expr.clone();
         for _ in 0..8 {
             let next = self.apply_env_once(&current);
-            if next == current {
+            if next == current || next.node_count() > MAX_AST_NODES {
                 break;
             }
             current = next;
@@ -295,9 +296,9 @@ impl MathSession {
     }
 }
 
-/// Global thread-safe registry of Mathematica-style sessions.
+/// Global thread-safe registry of Mathematica-style sessions with per-session locking.
 pub struct SessionManager {
-    sessions: RwLock<HashMap<String, MathSession>>,
+    sessions: RwLock<HashMap<String, Arc<RwLock<MathSession>>>>,
 }
 
 impl Default for SessionManager {
@@ -309,7 +310,10 @@ impl Default for SessionManager {
 impl SessionManager {
     pub fn new() -> Self {
         let mut map = HashMap::new();
-        map.insert("default".to_string(), MathSession::new("default"));
+        map.insert(
+            "default".to_string(),
+            Arc::new(RwLock::new(MathSession::new("default"))),
+        );
         Self {
             sessions: RwLock::new(map),
         }
@@ -324,19 +328,26 @@ impl SessionManager {
         }
     }
 
-    pub fn with_session<R>(&self, name: Option<&str>, f: impl FnOnce(&MathSession) -> R) -> R {
+    fn get_or_create(&self, name: Option<&str>) -> Arc<RwLock<MathSession>> {
         let key = Self::normalize_name(name);
         {
             let guard = self.sessions.read();
             if let Some(s) = guard.get(&key) {
-                return f(s);
+                return Arc::clone(s);
             }
         }
         let mut guard = self.sessions.write();
-        let entry = guard
-            .entry(key.clone())
-            .or_insert_with(|| MathSession::new(key));
-        f(entry)
+        Arc::clone(
+            guard
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(RwLock::new(MathSession::new(key)))),
+        )
+    }
+
+    pub fn with_session<R>(&self, name: Option<&str>, f: impl FnOnce(&MathSession) -> R) -> R {
+        let session = self.get_or_create(name);
+        let guard = session.read();
+        f(&guard)
     }
 
     pub fn with_session_mut<R>(
@@ -344,28 +355,32 @@ impl SessionManager {
         name: Option<&str>,
         f: impl FnOnce(&mut MathSession) -> R,
     ) -> R {
-        let key = Self::normalize_name(name);
-        let mut guard = self.sessions.write();
-        let entry = guard
-            .entry(key.clone())
-            .or_insert_with(|| MathSession::new(key));
-        f(entry)
+        let session = self.get_or_create(name);
+        let mut guard = session.write();
+        f(&mut guard)
     }
 
     pub fn clear(&self, name: Option<&str>) {
         let key = Self::normalize_name(name);
-        let mut guard = self.sessions.write();
-        guard.insert(key.clone(), MathSession::new(key));
+        let session = self.get_or_create(Some(&key));
+        let mut guard = session.write();
+        *guard = MathSession::new(key);
     }
 
     pub fn list_sessions(&self) -> Vec<Value> {
-        let guard = self.sessions.read();
-        let mut names: Vec<&String> = guard.keys().collect();
-        names.sort();
-        names
+        let entries: Vec<(String, Arc<RwLock<MathSession>>)> = {
+            let guard = self.sessions.read();
+            let mut list: Vec<(String, Arc<RwLock<MathSession>>)> = guard
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect();
+            list.sort_by(|a, b| a.0.cmp(&b.0));
+            list
+        };
+        entries
             .into_iter()
-            .map(|k| {
-                let s = &guard[k];
+            .map(|(_, arc)| {
+                let s = arc.read();
                 serde_json::json!({
                     "name": s.name,
                     "variables": s.variables.len(),

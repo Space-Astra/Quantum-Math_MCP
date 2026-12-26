@@ -85,7 +85,7 @@ fn lookup_base_unit(sym: &str) -> Option<UnitDef> {
         "Angstrom" | "angstrom" | "Å" => Some(u(1e-10, Dim::L)),
         "AU" | "au" => Some(u(149_597_870_700.0, Dim::L)),
         "ly" | "lightyear" => Some(u(9.4607304725808e15, Dim::L)),
-        "pc" | "parsec" => Some(u(3.0856775814913673e16, Dim::L)),
+        "pc" | "parsec" => Some(u(3.085_677_581_491_367e16, Dim::L)),
         "bohr" | "a0" => Some(u(5.29177210903e-11, Dim::L)),
         // Area & Volume
         "ha" | "hectare" => Some(u(1e4, d_area)),

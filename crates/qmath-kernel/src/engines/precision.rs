@@ -9,6 +9,7 @@ use dashu_float::ops::Abs;
 use dashu_float::round::mode::HalfEven;
 use dashu_int::{IBig, UBig};
 use num_complex::Complex64;
+use parking_lot::RwLock;
 use serde_json::{Value, json};
 use statrs::function::beta::beta as statrs_beta;
 use statrs::function::erf::{erf as statrs_erf, erfc as statrs_erfc};
@@ -19,6 +20,9 @@ use crate::cas::format::to_pretty;
 use crate::safety::{MathError, MathResult, validate_precision};
 
 type Dec = DBig;
+
+static PI_CACHE: RwLock<Option<(usize, Dec)>> = RwLock::new(None);
+static E_CACHE: RwLock<Option<(usize, Dec)>> = RwLock::new(None);
 
 fn dec_from_i64(n: i64, prec: usize) -> Dec {
     Dec::from(n).with_precision(prec).value()
@@ -34,11 +38,22 @@ fn format_dec_digits(val: &Dec, digits: usize) -> String {
     rounded.to_string()
 }
 
-/// Compute Pi to `digits` decimal places via the Chudnovsky series (14.18 digits per term!).
+/// Compute Pi to `digits` decimal places via the Chudnovsky series (14.18 digits per term!),
+/// reusing a thread-safe cached value when a sufficient precision was already computed.
 pub fn compute_pi(digits: usize) -> MathResult<Dec> {
     let digits = validate_precision(digits)?;
-    let work_prec = digits + 24;
-    let terms = (digits / 14) + 3;
+    let target_prec = digits + 8;
+    {
+        let guard = PI_CACHE.read();
+        if let Some((cached_prec, ref val)) = *guard
+            && cached_prec >= target_prec
+        {
+            return Ok(val.clone().with_precision(digits).value());
+        }
+    }
+
+    let work_prec = target_prec + 24;
+    let terms = (target_prec / 14) + 3;
 
     // Chudnovsky formula:
     // 1 / pi = 12 * sum_{k=0}^inf (-1)^k (6k)! (13591409 + 545140134*k) / ((3k)! (k!)^3 640320^(3k + 3/2))
@@ -66,10 +81,16 @@ pub fn compute_pi(digits: usize) -> MathResult<Dec> {
 
     // pi = 426880 * sqrt(10005) / sum
     let sqrt_10005 = dec_sqrt(&dec_from_i64(10005, work_prec), work_prec)?;
-    let pi = (dec_from_i64(426880, work_prec) * sqrt_10005 / sum)
-        .with_precision(digits)
+    let pi_cached = (dec_from_i64(426880, work_prec) * sqrt_10005 / sum)
+        .with_precision(target_prec)
         .value();
-    Ok(pi)
+    let result = pi_cached.clone().with_precision(digits).value();
+
+    let mut guard = PI_CACHE.write();
+    if guard.as_ref().is_none_or(|(p, _)| *p < target_prec) {
+        *guard = Some((target_prec, pi_cached));
+    }
+    Ok(result)
 }
 
 /// Arbitrary-precision sqrt(x) via Newton-Raphson.
@@ -209,10 +230,26 @@ pub fn dec_sin_cos(x: &Dec, prec: usize) -> MathResult<(Dec, Dec)> {
     Ok((s.with_precision(prec).value(), c.with_precision(prec).value()))
 }
 
-/// Arbitrary-precision Euler's number e = exp(1).
+/// Arbitrary-precision Euler's number e = exp(1), reusing a thread-safe cached value.
 pub fn compute_e(digits: usize) -> MathResult<Dec> {
     let digits = validate_precision(digits)?;
-    dec_exp(&dec_from_i64(1, digits + 16), digits)
+    let target_prec = digits + 8;
+    {
+        let guard = E_CACHE.read();
+        if let Some((cached_prec, ref val)) = *guard
+            && cached_prec >= target_prec
+        {
+            return Ok(val.clone().with_precision(digits).value());
+        }
+    }
+    let e_cached = dec_exp(&dec_from_i64(1, target_prec + 16), target_prec)?;
+    let result = e_cached.clone().with_precision(digits).value();
+
+    let mut guard = E_CACHE.write();
+    if guard.as_ref().is_none_or(|(p, _)| *p < target_prec) {
+        *guard = Some((target_prec, e_cached));
+    }
+    Ok(result)
 }
 
 /// Arbitrary-precision Golden Ratio phi = (1 + sqrt(5)) / 2.
@@ -526,8 +563,8 @@ pub fn identify_constant(x: f64, tol: f64) -> Value {
         ("sqrt(7)", 7.0_f64.sqrt()),
         ("ln(2)", std::f64::consts::LN_2),
         ("ln(3)", 3.0_f64.ln()),
-        ("GoldenRatio", 0.5 * (1.0 + 5.0_f64.sqrt())),
-        ("EulerGamma", 0.5772156649015329),
+        ("GoldenRatio", std::f64::consts::GOLDEN_RATIO),
+        ("EulerGamma", std::f64::consts::EULER_GAMMA),
     ];
 
     for (name, cval) in basis {
@@ -666,11 +703,11 @@ pub fn eval_special_func(name: &str, args: &[f64]) -> MathResult<Value> {
         "zeta_zero" => {
             let n = get(0)?.round() as usize;
             let zeros = [
-                14.134725141734693, 21.022039638771555, 25.010857580145689, 30.424876125859513,
-                32.935061587739190, 37.586178158825671, 40.918719012147495, 43.327073280914999,
-                48.005150881167160, 49.773832477672302, 52.970321477714461, 56.446247697063395,
-                59.347044002602353, 60.831778524609810, 65.112544048081607, 67.079810529494174,
-                69.546401711173979, 72.067157674481908, 75.704690699083933, 77.144840068874805,
+                14.134725141734693, 21.022039638771555, 25.010_857_580_145_69, 30.424876125859513,
+                32.935_061_587_739_19, 37.586_178_158_825_67, 40.918_719_012_147_5, 43.327_073_280_915,
+                48.005_150_881_167_16, 49.773_832_477_672_3, 52.970321477714461, 56.446_247_697_063_39,
+                59.347_044_002_602_35, 60.831_778_524_609_81, 65.112_544_048_081_6, 67.079_810_529_494_17,
+                69.546_401_711_173_98, 72.067_157_674_481_9, 75.704_690_699_083_93, 77.144_840_068_874_8,
             ];
             if n == 0 || n > zeros.len() {
                 return Err(MathError::Domain(format!("zeta_zero supports n in 1..={}.", zeros.len())));
@@ -838,7 +875,7 @@ fn polylog_f64(s: f64, z: f64) -> MathResult<f64> {
 }
 
 fn airy_ai(x: f64) -> f64 {
-    let c1 = 0.35502805388781724; // 1 / (3^(2/3) * Gamma(2/3))
+    let c1 = 0.355_028_053_887_817_2; // 1 / (3^(2/3) * Gamma(2/3))
     let c2 = 0.2588194037928068;  // 1 / (3^(1/3) * Gamma(1/3))
     let x3 = x * x * x;
     let mut f = 1.0;

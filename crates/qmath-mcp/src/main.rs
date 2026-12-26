@@ -8,17 +8,41 @@ mod resources;
 mod tools;
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::time::Duration;
 
 use qmath_kernel::{KERNEL_VERSION, QuantumMathKernel};
 use serde_json::{Value, json};
 
 const SUPPORTED_PROTOCOL_VERSION: &str = "2024-11-05";
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+fn print_help() {
+    println!(
+        "quantummath-mcp {KERNEL_VERSION} — Pure-Rust Wolfram-Inspired Math Kernel & MCP Server
+
+USAGE:
+    quantummath-mcp [OPTIONS]
+
+OPTIONS:
+    (no args)               Start MCP JSON-RPC 2.0 server over stdio
+    --http [ADDR]           Start HTTP JSON-RPC server (default: 127.0.0.1:8765)
+    --eval, -e <EXPR>       Evaluate a Wolfram/LaTeX/math expression and print JSON Pods
+    --list-tools            Print all MCP tool schemas as JSON
+    --version, -V           Print version information
+    --help, -h              Print this help message"
+    );
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let kernel = Arc::new(QuantumMathKernel::new());
+
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print_help();
+        return;
+    }
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("quantummath-mcp {KERNEL_VERSION} (Pure-Rust Math Kernel)");
@@ -30,6 +54,8 @@ fn main() {
         println!("{}", serde_json::to_string_pretty(&list).unwrap_or_default());
         return;
     }
+
+    let kernel = Arc::new(QuantumMathKernel::new());
 
     if let Some(pos) = args.iter().position(|a| a == "--eval" || a == "-e") {
         let expr = args.get(pos + 1).map(String::as_str).unwrap_or("");
@@ -46,6 +72,30 @@ fn main() {
 
     // Default: MCP JSON-RPC 2.0 over stdio
     run_stdio_server(kernel);
+}
+
+fn handle_jsonrpc_payload(kernel: &QuantumMathKernel, payload: &Value) -> Option<Value> {
+    match payload {
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32600, "message": "Invalid Request: empty batch array" }
+                }));
+            }
+            let responses: Vec<Value> = items
+                .iter()
+                .filter_map(|item| handle_jsonrpc(kernel, item))
+                .collect();
+            if responses.is_empty() {
+                None
+            } else {
+                Some(Value::Array(responses))
+            }
+        }
+        other => handle_jsonrpc(kernel, other),
+    }
 }
 
 fn handle_jsonrpc(kernel: &QuantumMathKernel, req: &Value) -> Option<Value> {
@@ -65,10 +115,9 @@ fn handle_jsonrpc(kernel: &QuantumMathKernel, req: &Value) -> Option<Value> {
                 .get("protocolVersion")
                 .and_then(Value::as_str)
                 .unwrap_or(SUPPORTED_PROTOCOL_VERSION);
-            let negotiated = if client_ver == "2025-03-26" || client_ver == "2024-11-05" {
-                client_ver
-            } else {
-                SUPPORTED_PROTOCOL_VERSION
+            let negotiated = match client_ver {
+                "2025-06-18" | "2025-03-26" | "2024-11-05" => client_ver,
+                _ => SUPPORTED_PROTOCOL_VERSION,
             };
             json!({
                 "jsonrpc": "2.0",
@@ -84,7 +133,7 @@ fn handle_jsonrpc(kernel: &QuantumMathKernel, req: &Value) -> Option<Value> {
                         "name": "QuantumMath-MCP",
                         "version": KERNEL_VERSION
                     },
-                    "instructions": "QuantumMath-MCP is a Pure-Rust Wolfram-inspired mathematical computation kernel. Prefer `wolfram_eval` for Wolfram Language / LaTeX / quick multi-Pod evaluation, `session_manage` for persistent Mathematica-style variables & functions, domain tools for specialized linear algebra/optimization/statistics/quantum/plotting tasks, and `logic_theorem_prover` to verify algebraic identities and derivation steps."
+                    "instructions": "QuantumMath-MCP is a Pure-Rust Wolfram-inspired mathematical computation kernel. Prefer `wolfram_eval` for Wolfram Language / LaTeX / quick multi-Pod evaluation, `session_manage` for persistent Mathematica-style variables & functions, domain tools for specialized linear algebra/optimization/statistics/quantum/plotting tasks, `logic_theorem_prover` to verify algebraic identities and derivation steps, `formal_verify` for exact SMT (QF_LRA/QF_LIA/QF_BV), Sturm/SOS inequalities, induction, Hoare WP, and CTL model checking, `lean_prove` for Lean 4 dependent type checking and interactive tactic proofs, and the expanded domain tools `abstract_algebra` (groups, finite fields, coding theory), `tensor_diffgeom` (metrics, curvature, einsum), `game_information` (entropy, channel capacity, Nash/Shapley), `signal_control` (DSP, filters, control, Kalman), and `pde_dynamical` (heat/wave/Poisson PDEs, stability, Lyapunov chaos)."
                 }
             })
         }
@@ -144,6 +193,11 @@ fn handle_jsonrpc(kernel: &QuantumMathKernel, req: &Value) -> Option<Value> {
             "id": id,
             "result": { "resources": resources::list_resources_json() }
         }),
+        "resources/templates/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "resourceTemplates": resources::list_resource_templates_json() }
+        }),
         "resources/read" => {
             let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
             match resources::read_resource(kernel, uri) {
@@ -195,7 +249,7 @@ fn run_stdio_server(kernel: Arc<QuantumMathKernel>) {
         }
         match serde_json::from_str::<Value>(trimmed) {
             Ok(req) => {
-                if let Some(resp) = handle_jsonrpc(&kernel, &req)
+                if let Some(resp) = handle_jsonrpc_payload(&kernel, &req)
                     && let Ok(serialized) = serde_json::to_string(&resp)
                 {
                     let _ = writeln!(out, "{serialized}");
@@ -215,6 +269,157 @@ fn run_stdio_server(kernel: Arc<QuantumMathKernel>) {
     }
 }
 
+fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: Option<&str>,
+    body: &[u8],
+) {
+    let mut header = format!(
+        "HTTP/1.1 {status}\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n",
+        body.len()
+    );
+    if let Some(ct) = content_type {
+        header.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    header.push_str("\r\n");
+    let _ = stream.write_all(header.as_bytes());
+    if !body.is_empty() {
+        let _ = stream.write_all(body);
+    }
+    let _ = stream.flush();
+}
+
+fn handle_http_connection(kernel: &QuantumMathKernel, stream: TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+    let mut reader = match stream.try_clone() {
+        Ok(cloned) => BufReader::new(cloned),
+        Err(_) => return,
+    };
+    let mut writer = stream;
+
+    // 1. Read request line
+    let mut req_line = String::new();
+    match reader.read_line(&mut req_line) {
+        Ok(0) | Err(_) => return,
+        Ok(_) => {}
+    }
+    let mut header_bytes = req_line.len();
+    if header_bytes > MAX_HTTP_HEADER_BYTES {
+        write_http_response(&mut writer, "431 Request Header Fields Too Large", Some("text/plain"), b"Header too large");
+        return;
+    }
+
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        write_http_response(&mut writer, "400 Bad Request", Some("text/plain"), b"Malformed request line");
+        return;
+    }
+    let method = parts[0];
+    let raw_target = parts[1];
+    let path = raw_target.split('?').next().unwrap_or(raw_target);
+
+    // 2. Read headers until blank line
+    let mut content_length: usize = 0;
+    let mut has_content_length = false;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                header_bytes += n;
+                if header_bytes > MAX_HTTP_HEADER_BYTES {
+                    write_http_response(&mut writer, "431 Request Header Fields Too Large", Some("text/plain"), b"Headers too large");
+                    return;
+                }
+            }
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = trimmed.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            match val.trim().parse::<usize>() {
+                Ok(len) => {
+                    content_length = len;
+                    has_content_length = true;
+                }
+                Err(_) => {
+                    write_http_response(&mut writer, "400 Bad Request", Some("text/plain"), b"Invalid Content-Length");
+                    return;
+                }
+            }
+        }
+    }
+
+    // 3. Route request
+    if method == "OPTIONS" {
+        write_http_response(&mut writer, "204 No Content", None, b"");
+        return;
+    }
+
+    if path == "/health" {
+        if method != "GET" {
+            write_http_response(&mut writer, "405 Method Not Allowed", Some("text/plain"), b"Method Not Allowed");
+            return;
+        }
+        let body = json!({"status": "ok", "server": "QuantumMath-MCP", "version": KERNEL_VERSION}).to_string();
+        write_http_response(&mut writer, "200 OK", Some("application/json"), body.as_bytes());
+        return;
+    }
+
+    if path != "/mcp" && path != "/" {
+        write_http_response(&mut writer, "404 Not Found", Some("text/plain"), b"Not Found");
+        return;
+    }
+
+    if method != "POST" {
+        write_http_response(&mut writer, "405 Method Not Allowed", Some("text/plain"), b"Method Not Allowed");
+        return;
+    }
+
+    if content_length > MAX_HTTP_BODY_BYTES {
+        write_http_response(&mut writer, "413 Payload Too Large", Some("text/plain"), b"Payload Too Large");
+        return;
+    }
+
+    if !has_content_length {
+        write_http_response(&mut writer, "411 Length Required", Some("text/plain"), b"Content-Length required");
+        return;
+    }
+
+    let mut body_buf = vec![0u8; content_length];
+    if reader.read_exact(&mut body_buf).is_err() {
+        write_http_response(&mut writer, "400 Bad Request", Some("text/plain"), b"Incomplete request body");
+        return;
+    }
+
+    match serde_json::from_slice::<Value>(&body_buf) {
+        Ok(req_json) => match handle_jsonrpc_payload(kernel, &req_json) {
+            Some(reply) => {
+                let bytes = reply.to_string();
+                write_http_response(&mut writer, "200 OK", Some("application/json"), bytes.as_bytes());
+            }
+            None => {
+                write_http_response(&mut writer, "202 Accepted", None, b"");
+            }
+        },
+        Err(e) => {
+            let err = json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("JSON parse error: {e}")}}).to_string();
+            write_http_response(&mut writer, "200 OK", Some("application/json"), err.as_bytes());
+        }
+    }
+}
+
 /// Lightweight zero-dependency Streamable HTTP JSON-RPC MCP endpoint (`POST /mcp`, `GET /health`).
 fn run_http_server(kernel: Arc<QuantumMathKernel>, addr: &str) {
     let listener = match TcpListener::bind(addr) {
@@ -228,37 +433,6 @@ fn run_http_server(kernel: Arc<QuantumMathKernel>, addr: &str) {
 
     for stream in listener.incoming().flatten() {
         let k = Arc::clone(&kernel);
-        std::thread::spawn(move || {
-            let mut stream = stream;
-            let mut buf = [0u8; 65536];
-            let Ok(n) = stream.read(&mut buf) else { return };
-            let req_str = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req_str.lines().next().unwrap_or("");
-            if first_line.starts_with("GET /health") {
-                let body = json!({"status": "ok", "server": "QuantumMath-MCP", "version": KERNEL_VERSION}).to_string();
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                return;
-            }
-            if let Some((_, body_part)) = req_str.split_once("\r\n\r\n") {
-                let body_trimmed = body_part.trim();
-                let reply = match serde_json::from_str::<Value>(body_trimmed) {
-                    Ok(req_json) => handle_jsonrpc(&k, &req_json)
-                        .unwrap_or_else(|| json!({"jsonrpc": "2.0", "result": "accepted"}))
-                        .to_string(),
-                    Err(e) => json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}).to_string(),
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\n\r\n{}",
-                    reply.len(),
-                    reply
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
-        });
+        std::thread::spawn(move || handle_http_connection(&k, stream));
     }
 }

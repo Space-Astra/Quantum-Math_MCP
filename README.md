@@ -15,11 +15,11 @@
   - 同时兼容 **Wolfram 语法**（`Integrate[Sin[x]^2, {x, 0, Pi}]`, `Solve[x^2 - 5x + 6 == 0, x]`, `N[Pi, 100]`, `Eigenvalues[{{1,2},{3,4}}]`, `FactorInteger[2026]`）、**LaTeX**（`\frac{x^2-1}{x-1}`）与**标准数学表达式**（支持隐式乘法 `2x^2 + 3sin(x)` 与 Unicode 符号）。
   - 自动生成 Wolfram|Alpha 风格的 **Pods**（精确结果、高精度小数近似、LaTeX、Wolfram 语法、因式分解、展开式、根、导数、不定积分、整数素因数/二进制/十六进制/欧拉函数、矩阵特征属性等）。
 - **Mathematica 风格有状态内核会话 (`session_manage`)**：支持多命名 Notebook 会话、`In[k]`/`Out[k]`/`%`/`%k` 引用、自定义符号变量（`a = 7`）、自定义函数（`f[x_] := x^2 + 1`）、符号假设与 Markdown Notebook 导出。
-- **22 个高内聚专业数学、形式化验证与 Lean 4 交互式证明工具** + **5 个 MCP Resources** + **5 个 MCP Prompts**，覆盖从基础代数、量子信息、SMT/Hoare/模型检测到 Lean 4 依赖类型核与交互策略证明的完整谱系。
+- **27 个高内聚专业数学、形式化验证与 Lean 4 交互式证明工具** + **6 个 MCP Resources** + **6 个 MCP Prompts**，覆盖从基础代数、量子信息、抽象代数/有限域/纠错码、张量微分几何、博弈信息论、信号控制、PDE 混沌动力系统、SMT/Hoare/模型检测到 Lean 4 依赖类型核与交互策略证明的完整谱系。
 
 ---
 
-## 工具全览 (22 MCP Tools)
+## 工具全览 (27 MCP Tools)
 
 | # | 工具名 | 核心能力 |
 |---|---|---|
@@ -45,6 +45,11 @@
 | 20 | `formula_convert` | Standard Math / LaTeX / Wolfram Language / 可执行代码（Rust, Python/NumPy, C, Julia, MATLAB, JS）互转、AST 结构检查与推导验证 |
 | 21 | `formal_verify` | **纯 Rust 形式化验证引擎（含证明证书与精确反例）**：精确 `BigRational` SMT（`QF_LRA`/`QF_LIA` + Farkas 冲突见证）、定宽位向量 `QF_BV`（位运算恒等式与整数溢出反例检测）、Sturm 定理与精确有理 LDLᵀ 平方和（SOS）不等式证明、数学归纳法证明（求和/递推/整除）、Hoare 逻辑与最弱前置条件（WP）程序验证（循环不变式 + 终止变体）、有限状态机 CTL 时序逻辑模型检测（`AG`/`AF`/`EG`/`EF`/`AX`/`EX`/`AU`/`EU` + 最短反例轨迹）、独立 LCF 风格自然演绎与等式证明检查器 |
 | 22 | `lean_prove` | **纯 Rust 内置 Lean 4 依赖类型理论内核 & 交互式策略证明助手**：微内核 CIC 类型检查（`Prop`/`Type`、`imax`、WHNF βδιζη 归约、证明无关性、Curry-Howard 证明项核验）、Lean 4 语法解析（`def`/`axiom`/`theorem`/`lemma`/`example`/`#check`/`#eval`/`#print`）、状态化交互证明 REPL（`start_proof`/`apply_tactic`/`undo_tactic`/`proof_state` Infoview，支持 **22 个 Lean 4 / Mathlib 策略**：`intro`/`exact`/`apply`/`assumption`/`rfl`/`constructor`/`left`/`right`/`cases`/`induction`/`have`/`use`/`rw`/`simp`/`ring`/`linarith`/`omega`/`nlinarith`/`positivity`/`tauto`/`decide`/`bv_decide`/`contradiction`/`exfalso`/`symm`/`trans`/`sorry`）、标准 `.lean` 代码导出与可选本地 `lean --stdin` 桥接 |
+| 23 | `abstract_algebra` | **抽象代数、有限域与编码理论**：对称群 $S_n$ 置换（轮换分解、奇偶/符号、阶、幂、合成、子群生成）、有限群 Cayley 表结构验证（$Z_n, D_n, S_3, V_4, Q_8$ 与自定义群的阶、阿贝尔/循环/生成元/中心 $Z(G)$）、$\mathbb{F}_p[x]$ 多项式与 Rabin 不可约性判定、扩域 $\mathbb{F}_{p^n}$ 算术与本原元、$\mathbb{F}_p$ 精确矩阵代数、$[n,k,d]_p$ 线性纠错码（校验矩阵 $H$、精确最小距离、伴随式与最近码字译码） |
+| 24 | `tensor_diffgeom` | **张量微积分与微分几何**：符号度量几何（逆度量 $g^{\mu\nu}$、$\det g$、Christoffel 符号、Riemann/Ricci 张量与标量、Einstein 张量、数值 Kretschmann 标量 $K$）、曲线 Frenet-Serret 标架（$\mathbf{T},\mathbf{N},\mathbf{B}$、曲率 $\kappa$、挠率 $\tau$、弧长）、曲面第一/第二基本形式（$E,F,G,L,M,N$、高斯曲率 $K$、平均曲率 $H$、主曲率）、ND 张量 `einsum` / 外积 / 缩并 / 对称与反对称化 |
+| 25 | `game_information` | **信息论与博弈论**：香农/最大/归一化/最小/碰撞/Rényi 熵与困惑度、KL/JS 散度与交叉熵/TV/Hellinger/Bhattacharyya、联合分布互信息与 NMI/VI、Blahut-Arimoto 离散无记忆信道容量、最优前缀 Huffman 编码、零和博弈鞍点与 Simplex LP 极大极小混合策略、双矩阵博弈纯 Nash/IESDS/精确有理数混合策略支持枚举、合作博弈 Shapley 值与核（Core）检查 |
+| 26 | `signal_control` | **信号处理、数字滤波、控制理论与卡尔曼滤波**：线性/循环卷积与互相关、ACF 与 Levinson-Durbin PACF、加窗 FFT / Welch PSD 谱分析（峰值/质心/带宽）、窗函数 FIR 与二阶 Butterworth IIR 设计、`lfilter`/`filtfilt` 零相位滤波与频率响应、精确有理数 Routh-Hurwitz 判据、传递函数零极点/单位阶跃响应/Bode 图与稳定裕度、状态空间能控/能观秩、离散线性卡尔曼滤波 |
+| 27 | `pde_dynamical` | **偏微分方程与非线性动力系统/混沌**：1D 热传导方程（Crank-Nicolson + Thomas 追赶法）、1D 波动方程（蛙跳法 + CFL 稳定性检查）、2D Poisson/Laplace 方程（最优松弛因子 SOR）、自治动力系统不动点符号雅可比稳定性/相图分类与 RK4 最大李雅普诺夫指数、1D 离散映射轨道/精确李雅普诺夫指数/周期检测与分岔扫描 |
 
 ---
 
@@ -64,14 +69,14 @@ QuantumMath-MCP/
 │   │   │   ├── wolfram/               # Wolfram Language 递归下降解析器与求值器
 │   │   │   ├── formal/                # 7 大纯 Rust 形式化验证引擎 (SMT LRA/LIA/BV, Sturm/SOS, 归纳法, Hoare WP, CTL, Proof Checker)
 │   │   │   ├── lean/                  # 纯 Rust Lean 4 依赖类型微内核、22 策略交互 REPL 与 .lean 导出器
-│   │   │   └── engines/               # 12 大纯 Rust 领域计算引擎
-│   │   └── tests/kernel_tests.rs      # 全量集成测试
+│   │   │   └── engines/               # 17 大纯 Rust 领域计算引擎
+│   │   └── tests/                     # 集成测试 (kernel, formal_verify, lean_prover, expanded_tools)
 │   └── qmath-mcp/                     # 原生 Rust MCP Server 二进制 (quantummath-mcp)
 │       └── src/
 │           ├── main.rs                # stdio / --http / --eval / --list-tools
-│           ├── tools.rs               # 20 工具 JSON Schema 定义
-│           ├── resources.rs           # 3 个内置 MCP Resources
-│           └── prompts.rs             # 3 个内置 MCP Prompts
+│           ├── tools.rs               # 27 工具 JSON Schema 定义 (OnceLock 缓存)
+│           ├── resources.rs           # 6 个内置 MCP Resources (+ 动态会话模板)
+│           └── prompts.rs             # 6 个内置 MCP Prompts (OnceLock 缓存)
 └── examples/
     └── mcp_client_configs.json        # 客户端接入配置示例
 ```
@@ -109,7 +114,7 @@ cargo test --workspace
 {
   "mcpServers": {
     "quantummath": {
-      "command": "E:/QuantumMath-MCP/target/release/quantummath-mcp.exe",
+      "command": "<path-to-QuantumMath-MCP>/target/release/quantummath-mcp.exe",
       "args": []
     }
   }

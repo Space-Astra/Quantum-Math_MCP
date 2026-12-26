@@ -123,6 +123,7 @@ impl Term {
         Term::app2(Term::cnst("Iff"), a, b)
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn not(a: Term) -> Self {
         Term::app(Term::cnst("Not"), a)
     }

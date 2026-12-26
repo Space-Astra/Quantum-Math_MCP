@@ -3,7 +3,7 @@ name = "qmath-kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pure-Rust Wolfram-inspired Mathematical Computation Kernel (CAS, Wolfram Language, Arbitrary Precision, Linear Algebra, Calculus, Number Theory, Graphs, Statistics, Optimization, Logic/SAT, Quantum Math, Geometry, Units/CODATA, Plotting)"
+description = "Pure-Rust Wolfram-inspired Mathematical Computation Kernel (CAS, Wolfram Language, Arbitrary Precision, Linear Algebra, Calculus, Number Theory, Graphs, Statistics, Optimization, Logic/SAT, Quantum Math, Geometry, Units/CODATA, Plotting, Formal Verification SMT/Sturm/SOS/Hoare/CTL, Built-in Lean 4 Dependent Type Prover, Abstract Algebra & Coding Theory, Tensor & Differential Geometry, Game & Information Theory, Signal Processing & Control, PDE & Dynamical Systems)"
 
 [dependencies]
 serde.workspace = true

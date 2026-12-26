@@ -1,9 +1,13 @@
 //! Built-in MCP Prompts guiding AI agents through rigorous mathematical workflows.
 
+use std::sync::OnceLock;
+
 use serde_json::{Value, json};
 
-pub fn list_prompts_json() -> Vec<Value> {
-    vec![
+pub fn list_prompts_json() -> &'static [Value] {
+    static PROMPTS: OnceLock<Vec<Value>> = OnceLock::new();
+    PROMPTS.get_or_init(|| {
+        vec![
         json!({
             "name": "solve-and-verify",
             "description": "Solve a math problem step-by-step using the Rust CAS kernel and rigorously verify every transition.",
@@ -40,7 +44,15 @@ pub fn list_prompts_json() -> Vec<Value> {
                 { "name": "theorem", "description": "Lean 4 theorem statement to prove.", "required": true }
             ]
         }),
-    ]
+        json!({
+            "name": "physics-and-engineering-lab",
+            "description": "Solve differential geometry/GR, DSP/control systems, or PDE/dynamical chaos problems with symbolic & numerical verification.",
+            "arguments": [
+                { "name": "problem", "description": "The physics, engineering, geometry, or dynamical systems task.", "required": true }
+            ]
+        }),
+        ]
+    })
 }
 
 pub fn get_prompt(name: &str, args: &Value) -> Result<Value, String> {
@@ -116,6 +128,21 @@ pub fn get_prompt(name: &str, args: &Value) -> Result<Value, String> {
                         "type": "text",
                         "text": format!(
                             "Prove the following theorem interactively using `lean_prove`:\n\n{thm}\n\nWorkflow:\n1. Call `lean_prove(operation='start_proof', goal=...)` to inspect the Lean 4 Infoview goal state.\n2. Advance step-by-step with `apply_tactic` (`intro`, `cases`, `induction`, `constructor`, `rw`, `simp`, `ring`, `linarith`, `omega`, `nlinarith`, `tauto`, `exact`, `rfl`, etc.). Use `undo_tactic` to backtrack if a tactic fails.\n3. Never use `sorry`. Once status reaches `QED`, call `export_lean4` to present the clean standalone Lean 4 proof."
+                        )
+                    }
+                }]
+            }))
+        }
+        "physics-and-engineering-lab" => {
+            let problem = args["problem"].as_str().unwrap_or("<problem>");
+            Ok(json!({
+                "description": "Physics, engineering, differential geometry, and dynamical systems lab",
+                "messages": [{
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": format!(
+                            "Analyze and solve this physics/engineering/geometry problem using QuantumMath-MCP:\n\n{problem}\n\nGuidelines:\n1. Use `tensor_diffgeom` for metrics/Christoffel/Riemann/Ricci/Einstein tensors, Frenet curves, surface forms, or ND-tensor einsum.\n2. Use `signal_control` for convolution/ACF/PACF, Welch PSD, FIR/Butterworth filters, Routh-Hurwitz, Bode/state-space, or Kalman filtering.\n3. Use `pde_dynamical` for 1D heat/wave, 2D Poisson/Laplace, fixed-point stability, Lyapunov exponents, or bifurcation sweeps.\n4. Cross-check closed forms symbolically with `wolfram_eval` and report exact/numeric metrics clearly."
                         )
                     }
                 }]

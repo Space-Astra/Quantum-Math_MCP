@@ -847,43 +847,42 @@ fn match_famous_definite(expr: &Expr, var: &str, lo: &Expr, hi: &Expr) -> Option
     }
 
     // Gamma-type integral: x^n * e^(-a*x) on (0, oo) = n! / a^(n+1)
-    if is_zero_lo && is_pos_oo {
-        if let Expr::Mul(fs) = expr
-            && fs.len() == 2
-        {
-            let check = |p_part: &Expr, e_part: &Expr| -> Option<Expr> {
-                if let Expr::Pow(base, exp_e) = e_part
-                    && matches!(base.as_ref(), Expr::Const(MathConst::E))
-                    && let Some((neg_a, b)) = as_linear(exp_e, var)
-                    && b.is_zero()
+    if is_zero_lo && is_pos_oo
+        && let Expr::Mul(fs) = expr
+        && fs.len() == 2
+    {
+        let check = |p_part: &Expr, e_part: &Expr| -> Option<Expr> {
+            if let Expr::Pow(base, exp_e) = e_part
+                && matches!(base.as_ref(), Expr::Const(MathConst::E))
+                && let Some((neg_a, b)) = as_linear(exp_e, var)
+                && b.is_zero()
+            {
+                let a = simplify(&Expr::neg(neg_a));
+                let n_opt = if p_part == &Expr::sym(var) {
+                    Some(1i64)
+                } else if let Expr::Pow(pb, pe) = p_part
+                    && pb.as_ref() == &Expr::sym(var)
                 {
-                    let a = simplify(&Expr::neg(neg_a));
-                    let n_opt = if p_part == &Expr::sym(var) {
-                        Some(1i64)
-                    } else if let Expr::Pow(pb, pe) = p_part
-                        && pb.as_ref() == &Expr::sym(var)
-                    {
-                        pe.as_i64()
-                    } else {
-                        None
-                    };
-                    if let Some(n) = n_opt
-                        && (0..=50).contains(&n)
-                    {
-                        return Some(Expr::div(
-                            Expr::call("factorial", vec![Expr::int(n)]),
-                            Expr::pow(a, Expr::int(n + 1)),
-                        ));
-                    }
+                    pe.as_i64()
+                } else {
+                    None
+                };
+                if let Some(n) = n_opt
+                    && (0..=50).contains(&n)
+                {
+                    return Some(Expr::div(
+                        Expr::call("factorial", vec![Expr::int(n)]),
+                        Expr::pow(a, Expr::int(n + 1)),
+                    ));
                 }
-                None
-            };
-            if let Some(r) = check(&fs[0], &fs[1]) {
-                return Some(r);
             }
-            if let Some(r) = check(&fs[1], &fs[0]) {
-                return Some(r);
-            }
+            None
+        };
+        if let Some(r) = check(&fs[0], &fs[1]) {
+            return Some(r);
+        }
+        if let Some(r) = check(&fs[1], &fs[0]) {
+            return Some(r);
         }
     }
 
@@ -1024,38 +1023,39 @@ pub fn limit(expr: &Expr, var: &str, point: &Expr, dir: i8) -> MathResult<Expr> 
             continue;
         }
         // Check pole: nonzero / 0
-        if !nv.is_zero() && dv.is_zero() {
-            if let Some(x0) = pt.eval_f64(&HashMap::new()).ok() {
-                let eps = 1e-7;
-                let r_val = s.eval_at(var, x0 + eps).ok();
-                let l_val = s.eval_at(var, x0 - eps).ok();
-                if dir > 0
-                    && let Some(rv) = r_val
-                {
-                    return Ok(if rv >= 0.0 {
-                        Expr::Const(MathConst::Infinity)
-                    } else {
-                        Expr::Const(MathConst::NegInfinity)
-                    });
+        if !nv.is_zero()
+            && dv.is_zero()
+            && let Ok(x0) = pt.eval_f64(&HashMap::new())
+        {
+            let eps = 1e-7;
+            let r_val = s.eval_at(var, x0 + eps).ok();
+            let l_val = s.eval_at(var, x0 - eps).ok();
+            if dir > 0
+                && let Some(rv) = r_val
+            {
+                return Ok(if rv >= 0.0 {
+                    Expr::Const(MathConst::Infinity)
+                } else {
+                    Expr::Const(MathConst::NegInfinity)
+                });
+            }
+            if dir < 0
+                && let Some(lv) = l_val
+            {
+                return Ok(if lv >= 0.0 {
+                    Expr::Const(MathConst::Infinity)
+                } else {
+                    Expr::Const(MathConst::NegInfinity)
+                });
+            }
+            if let (Some(rv), Some(lv)) = (r_val, l_val) {
+                if rv > 0.0 && lv > 0.0 {
+                    return Ok(Expr::Const(MathConst::Infinity));
                 }
-                if dir < 0
-                    && let Some(lv) = l_val
-                {
-                    return Ok(if lv >= 0.0 {
-                        Expr::Const(MathConst::Infinity)
-                    } else {
-                        Expr::Const(MathConst::NegInfinity)
-                    });
+                if rv < 0.0 && lv < 0.0 {
+                    return Ok(Expr::Const(MathConst::NegInfinity));
                 }
-                if let (Some(rv), Some(lv)) = (r_val, l_val) {
-                    if rv > 0.0 && lv > 0.0 {
-                        return Ok(Expr::Const(MathConst::Infinity));
-                    }
-                    if rv < 0.0 && lv < 0.0 {
-                        return Ok(Expr::Const(MathConst::NegInfinity));
-                    }
-                    return Ok(Expr::Const(MathConst::ComplexInfinity));
-                }
+                return Ok(Expr::Const(MathConst::ComplexInfinity));
             }
         }
         break;
@@ -1243,10 +1243,10 @@ pub fn symbolic_sum(expr: &Expr, var: &str, lower: &Expr, upper: &Expr) -> MathR
     {
         // Geometric series: c * r^k
         if let Some((c, r)) = match_geometric(&s, var) {
-            if let Ok(rv) = r.eval_f64(&HashMap::new()) {
-                if rv.abs() >= 1.0 {
-                    return Ok(Expr::Const(MathConst::Infinity));
-                }
+            if let Ok(rv) = r.eval_f64(&HashMap::new())
+                && rv.abs() >= 1.0
+            {
+                return Ok(Expr::Const(MathConst::Infinity));
             }
             let first = simplify(&Expr::mul(c, Expr::pow(r.clone(), Expr::int(a))));
             return Ok(simplify(&Expr::div(first, Expr::sub(Expr::one(), r))));

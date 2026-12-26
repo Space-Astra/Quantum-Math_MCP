@@ -210,7 +210,7 @@ pub fn mobius_mu(n: &BigInt) -> MathResult<i32> {
         return Ok(1);
     }
     let facs = factor_integer(n)?;
-    for (_, &exp) in &facs {
+    for &exp in facs.values() {
         if exp > 1 {
             return Ok(0);
         }

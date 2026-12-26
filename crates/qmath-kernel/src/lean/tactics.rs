@@ -60,6 +60,8 @@ impl Goal {
     }
 }
 
+type ProofSnapshot = (Vec<Goal>, Vec<String>, Vec<String>, bool);
+
 #[derive(Debug, Clone)]
 pub struct ProofState {
     pub theorem_name: String,
@@ -69,7 +71,7 @@ pub struct ProofState {
     pub tactic_log: Vec<String>,
     pub certificates: Vec<String>,
     pub used_sorry: bool,
-    undo_stack: Vec<(Vec<Goal>, Vec<String>, Vec<String>, bool)>,
+    undo_stack: Vec<ProofSnapshot>,
 }
 
 impl ProofState {

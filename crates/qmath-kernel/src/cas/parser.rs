@@ -744,18 +744,20 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> MathResult<Expr> {
-        match self.peek() {
+        self.enter()?;
+        let res = match self.peek() {
             Token::Plus => {
                 self.next();
                 self.parse_unary()
             }
             Token::Minus => {
                 self.next();
-                let operand = self.parse_unary()?;
-                Ok(Expr::neg(operand))
+                self.parse_unary().map(Expr::neg)
             }
             _ => self.parse_pow(),
-        }
+        };
+        self.leave();
+        res
     }
 
     fn parse_pow(&mut self) -> MathResult<Expr> {

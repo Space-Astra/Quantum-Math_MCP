@@ -16,7 +16,10 @@ use crate::cas::format::{to_latex, to_pretty, to_wolfram};
 use crate::cas::parser::parse_expr;
 use crate::cas::simplify::{Poly, apart, cancel, collect, expand, factor, simplify, together, trig_expand};
 use crate::cas::solve::{solve_equation, solve_inequality};
-use crate::engines::{calculus_num, linalg, number_theory, precision, stats};
+use crate::engines::{
+    abstract_algebra, calculus_num, game_information, linalg, number_theory, precision,
+    signal_control, stats,
+};
 use crate::response::{KernelResponse, Pod};
 use crate::safety::{MathError, MathResult};
 use crate::session::{MathSession, UserFunction};
@@ -753,6 +756,82 @@ fn eval_wolfram_call(
             })
         }
 
+        // ---- Expanded Tool Shortcuts: Information Theory, DSP/Control, Abstract Algebra ----
+        "Entropy" => {
+            let (base, list_w) = if args.len() >= 2 {
+                let b = wexpr_to_cas(&args[0], session)?.eval_f64(&HashMap::new())?;
+                (b, &args[1])
+            } else {
+                (2.0, need(0)?)
+            };
+            let WExpr::List(items) = list_w else {
+                return Err(MathError::Parse("Entropy expects a probability list {p1, p2, ...}.".into()));
+            };
+            let probs: Vec<f64> = items
+                .iter()
+                .map(|w| wexpr_to_cas(w, session)?.eval_f64(&HashMap::new()))
+                .collect::<MathResult<_>>()?;
+            let res = game_information::dispatch_game_info("entropy", &json!({ "probs": probs, "base": base }))?;
+            Ok(EvalResult::Structured {
+                summary: res["shannon_entropy"].to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("Shannon Entropy", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "Convolve" => {
+            let (WExpr::List(xs), WExpr::List(ys)) = (need(0)?, need(1)?) else {
+                return Err(MathError::Parse("Convolve expects two lists {x...}, {y...}.".into()));
+            };
+            let x: Vec<f64> = xs.iter().map(|w| wexpr_to_cas(w, session)?.eval_f64(&HashMap::new())).collect::<MathResult<_>>()?;
+            let y: Vec<f64> = ys.iter().map(|w| wexpr_to_cas(w, session)?.eval_f64(&HashMap::new())).collect::<MathResult<_>>()?;
+            let res = signal_control::dispatch_signal_control("convolution", &json!({ "x": x, "y": y, "mode": "full" }))?;
+            Ok(EvalResult::Structured {
+                summary: res["result"].to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("Convolution", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "RouthHurwitz" => {
+            let WExpr::List(cs) = need(0)? else {
+                return Err(MathError::Parse("RouthHurwitz expects polynomial coefficient list {a_n, ..., a_0}.".into()));
+            };
+            let den: Vec<String> = cs.iter().map(|w| Ok(to_pretty(&wexpr_to_cas(w, session)?))).collect::<MathResult<_>>()?;
+            let res = signal_control::dispatch_signal_control("control_system", &json!({ "sub_op": "routh_hurwitz", "den": den }))?;
+            Ok(EvalResult::Structured {
+                summary: res["is_hurwitz_stable"].to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("Routh-Hurwitz Stability", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "PermutationOrder" | "PermutationCycles" => {
+            let WExpr::List(ps) = need(0)? else {
+                return Err(MathError::Parse(format!("{head} expects a 1-based permutation list {{...}}.")));
+            };
+            let perm: Vec<i64> = ps
+                .iter()
+                .map(|w| wexpr_to_cas(w, session)?.as_i64().ok_or_else(|| MathError::Parse("Expected integer entries.".into())))
+                .collect::<MathResult<_>>()?;
+            let res = abstract_algebra::dispatch_abstract_algebra("permutation_ops", &json!({ "perm": perm, "sub_op": "analyze" }))?;
+            let sum = if head == "PermutationOrder" {
+                res["order"].to_string()
+            } else {
+                res["cycle_notation"].as_str().unwrap_or("()").to_string()
+            };
+            Ok(EvalResult::Structured {
+                summary: sum,
+                data: res.clone(),
+                pods: vec![Pod::new(head, res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+
         // ---- Default: treat as symbolic math function or user-defined function ----
         _ => {
             let cas = simplify(&wexpr_to_cas(&WExpr::Call(head.to_string(), args.to_vec()), session)?);
@@ -798,8 +877,7 @@ fn build_expr_response(
             && r.is_integer()
             && r.numer().is_positive()
             && let Some(n_u64) = r.numer().to_u64()
-            && n_u64 >= 2
-            && n_u64 <= 10_000_000_000_000
+            && (2..=10_000_000_000_000).contains(&n_u64)
         {
             let bi = r.numer().clone();
             if let Ok(facs) = number_theory::factor_integer(&bi) {
@@ -808,14 +886,20 @@ fn build_expr_response(
                     .map(|(p, &e)| if e == 1 { p.to_string() } else { format!("{p}^{e}") })
                     .collect::<Vec<_>>()
                     .join(" * ");
+                let is_prime_val = facs.len() == 1 && facs.values().next() == Some(&1);
+                let mut totient = BigInt::from(1u8);
+                for (p, &e) in &facs {
+                    let pe_minus_1 = p.pow(e.saturating_sub(1));
+                    totient *= pe_minus_1 * (p - 1u32);
+                }
                 pods.push(Pod::new(
                     "Number Theory Properties",
                     json!({
                         "prime_factorization": fac_str,
-                        "is_prime": number_theory::is_prime(&bi),
+                        "is_prime": is_prime_val,
                         "binary": format!("0b{:b}", n_u64),
                         "hexadecimal": format!("0x{:X}", n_u64),
-                        "totient": number_theory::euler_totient(&bi).ok().map(|t| t.to_string()),
+                        "totient": totient.to_string(),
                     }),
                 ));
             }
@@ -826,12 +910,14 @@ fn build_expr_response(
         if vars.len() == 1 && !matches!(expr, Expr::Rel(_, _, _) | Expr::List(_) | Expr::Matrix(_)) {
             let var = vars.into_iter().next().unwrap();
             let fac = factor(expr, Some(&var));
-            if to_pretty(&fac) != pretty {
-                pods.push(Pod::new("Factored Form", to_pretty(&fac)).with_latex(to_latex(&fac)).with_wolfram(to_wolfram(&fac)));
+            let fac_s = to_pretty(&fac);
+            if fac_s != pretty {
+                pods.push(Pod::new("Factored Form", fac_s.as_str()).with_latex(to_latex(&fac)).with_wolfram(to_wolfram(&fac)));
             }
             let exp = expand(expr);
-            if to_pretty(&exp) != pretty && to_pretty(&exp) != to_pretty(&fac) {
-                pods.push(Pod::new("Expanded Form", to_pretty(&exp)).with_latex(to_latex(&exp)));
+            let exp_s = to_pretty(&exp);
+            if exp_s != pretty && exp_s != fac_s {
+                pods.push(Pod::new("Expanded Form", exp_s.as_str()).with_latex(to_latex(&exp)));
             }
             if Poly::from_expr(expr, &var).is_some_and(|p| p.degree() >= 1 && p.degree() <= 6)
                 && let Ok((roots, _)) = solve_equation(expr, &var)

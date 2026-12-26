@@ -12,7 +12,7 @@ use statrs::function::beta::beta as statrs_beta;
 use statrs::function::erf::{erf as statrs_erf, erfc as statrs_erfc};
 use statrs::function::gamma::{gamma as statrs_gamma, ln_gamma as statrs_ln_gamma};
 
-use crate::safety::{MAX_AST_DEPTH, MAX_FACTORIAL_N, MathError, MathResult};
+use crate::safety::{MAX_AST_DEPTH, MAX_AST_NODES, MAX_FACTORIAL_N, MathError, MathResult};
 
 /// Total-ordered f64 wrapper for use in canonical symbolic trees.
 #[derive(Debug, Clone, Copy)]
@@ -74,8 +74,8 @@ impl MathConst {
             MathConst::Infinity => Complex64::new(f64::INFINITY, 0.0),
             MathConst::NegInfinity => Complex64::new(f64::NEG_INFINITY, 0.0),
             MathConst::ComplexInfinity => Complex64::new(f64::INFINITY, f64::INFINITY),
-            MathConst::EulerGamma => Complex64::new(0.5772156649015329, 0.0),
-            MathConst::GoldenRatio => Complex64::new(1.618033988749895, 0.0),
+            MathConst::EulerGamma => Complex64::new(std::f64::consts::EULER_GAMMA, 0.0),
+            MathConst::GoldenRatio => Complex64::new(std::f64::consts::GOLDEN_RATIO, 0.0),
             MathConst::Catalan => Complex64::new(0.915965594177219, 0.0),
             MathConst::NaN => Complex64::new(f64::NAN, 0.0),
         }
@@ -176,22 +176,27 @@ impl Expr {
         Self::int(-1)
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn neg(e: Expr) -> Self {
         Expr::Mul(vec![Expr::int(-1), e])
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn add(a: Expr, b: Expr) -> Self {
         Expr::Add(vec![a, b])
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn sub(a: Expr, b: Expr) -> Self {
         Expr::Add(vec![a, Expr::neg(b)])
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(a: Expr, b: Expr) -> Self {
         Expr::Mul(vec![a, b])
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn div(a: Expr, b: Expr) -> Self {
         Expr::Mul(vec![a, Expr::pow(b, Expr::int(-1))])
     }
@@ -344,6 +349,11 @@ impl Expr {
         if self.depth() > MAX_AST_DEPTH {
             return Err(MathError::Safety(format!(
                 "Expression nesting depth exceeds limit ({MAX_AST_DEPTH})."
+            )));
+        }
+        if self.node_count() > MAX_AST_NODES {
+            return Err(MathError::Safety(format!(
+                "Expression node count exceeds limit ({MAX_AST_NODES})."
             )));
         }
         Ok(())
@@ -511,7 +521,7 @@ pub fn format_f64_clean(v: f64) -> String {
         return if v.is_sign_positive() { "Infinity" } else { "-Infinity" }.to_string();
     }
     let abs = v.abs();
-    if abs >= 1e-6 && abs < 1e14 {
+    if (1e-6..1e14).contains(&abs) {
         let s = format!("{v:.15}");
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
         if trimmed == "-0" {
@@ -694,41 +704,29 @@ pub fn riemann_zeta_f64(s: f64) -> f64 {
     // Borwein / Euler-Knopp acceleration for Dirichlet eta(s) = (1 - 2^(1-s)) * zeta(s)
     // Uses n = 25 terms giving ~15 digits of accuracy for all s > 0, s != 1.
     const N: usize = 25;
-    let mut sum = 0.0_f64;
-    let mut coeff = 1.0_f64;
-    let mut d = vec![0.0_f64; N + 1];
-    let mut acc = 0.0_f64;
-    for k in 0..=N {
-        if k > 0 {
-            let kf = k as f64;
-            let nf = N as f64;
-            coeff *= 4.0 * (nf + kf - 1.0) * (nf - kf + 1.0) / ((2.0 * kf - 1.0) * (2.0 * kf));
+    static BORWEIN_D: std::sync::OnceLock<[f64; N + 1]> = std::sync::OnceLock::new();
+    let d = BORWEIN_D.get_or_init(|| {
+        // Exact Borwein d_k: d_k = n * sum_{i=0}^k ((n+i-1)! * 4^i) / ((n-i)! * (2i)!)
+        // (common factor n cancels in (dn - d[k]) / dn).
+        let mut table = [0.0_f64; N + 1];
+        let mut c = 1.0_f64;
+        let mut running = 0.0_f64;
+        let nf = N as f64;
+        for (k, slot) in table.iter_mut().enumerate() {
+            if k > 0 {
+                let kf = k as f64;
+                c *= (nf + kf - 1.0) * (nf - kf + 1.0) * 4.0 / ((2.0 * kf - 1.0) * (2.0 * kf));
+            }
+            running += c;
+            *slot = running;
         }
-        let term = if k == 0 {
-            1.0
-        } else {
-            coeff * (N as f64) / ((N + k) as f64) * 2.0 // Use standard Borwein d_k recurrence below
-        };
-        let _ = term;
-        acc += 0.0;
-        d[k] = acc;
-    }
-    // Clean exact Borwein d_k: d_k = n * sum_{i=0}^k ((n+i-1)! * 4^i) / ((n-i)! * (2i)!)
-    let mut c = 1.0_f64;
-    let mut running = 0.0_f64;
-    let nf = N as f64;
-    for k in 0..=N {
-        if k > 0 {
-            let kf = k as f64;
-            c *= (nf + kf - 1.0) * (nf - kf + 1.0) * 4.0 / ((2.0 * kf - 1.0) * (2.0 * kf));
-        }
-        running += c;
-        d[k] = running;
-    }
+        table
+    });
     let dn = d[N];
-    for k in 0..N {
+    let mut sum = 0.0_f64;
+    for (k, &dk) in d.iter().enumerate().take(N) {
         let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
-        sum += sign * (dn - d[k]) / ((k + 1) as f64).powf(s);
+        sum += sign * (dn - dk) / ((k + 1) as f64).powf(s);
     }
     let eta = sum / dn;
     eta / (1.0 - 2.0_f64.powf(1.0 - s))

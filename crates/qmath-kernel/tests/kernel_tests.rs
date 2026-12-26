@@ -206,7 +206,7 @@ fn test_linalg_precision_number_theory_graphs() {
     assert!(cp.result.unwrap()["polynomial"].as_str().unwrap().contains("lambda^2 - 4*lambda + 3"));
 
     // Identify constant 1.618033988749895 -> GoldenRatio or (1 + sqrt(5))/2
-    let id = k.dispatch("precision_special", &json!({ "operation": "identify", "value": 1.618033988749895 }));
+    let id = k.dispatch("precision_special", &json!({ "operation": "identify", "value": std::f64::consts::GOLDEN_RATIO }));
     assert!(id.ok);
     let best = id.result.unwrap()["best_match"].as_str().unwrap().to_string();
     assert!(best == "GoldenRatio" || best == "(1 + sqrt(5))/2", "got {best}");
@@ -334,7 +334,7 @@ fn test_geometry_units_plotting_converter() {
     assert!((tc.result.unwrap()["converted_value"].as_f64().unwrap() - 212.0).abs() < 1e-9);
 
     // Pure-Rust PNG + SVG Plotter: 2D & Complex Domain Coloring & Bloch Sphere
-    let p1 = k.dispatch("math_plot", &json!({ "operation": "plot_2d", "expressions": ["sin(x)", "cos(x)"], "x_min": -6.28, "x_max": 6.28 }));
+    let p1 = k.dispatch("math_plot", &json!({ "operation": "plot_2d", "expressions": ["sin(x)", "cos(x)"], "x_min": -std::f64::consts::TAU, "x_max": std::f64::consts::TAU }));
     assert!(p1.ok, "err: {:?}", p1.error);
     assert!(p1.image_png_base64.as_ref().unwrap().len() > 500);
 
@@ -350,4 +350,66 @@ fn test_geometry_units_plotting_converter() {
     let cv = k.dispatch("formula_convert", &json!({ "operation": "expr_to_code", "expression": "sin(x)^2 + exp(-x)", "language": "rust" }));
     assert!(cv.ok);
     assert!(cv.result.unwrap()["code"].as_str().unwrap().contains(".sin()"));
+}
+
+#[test]
+fn test_safety_guards_caching_quantum_trace_and_zeta() {
+    use num_complex::Complex64;
+    use qmath_kernel::cas::expr::riemann_zeta_f64;
+    use qmath_kernel::cas::parser::parse_expr;
+    use qmath_kernel::engines::precision::compute_pi;
+    use qmath_kernel::engines::quantum::partial_trace_state;
+    use qmath_kernel::wolfram::parser::parse_wolfram;
+
+    // 1. Deep unary recursion guard (standard & Wolfram parsers)
+    let deep_unary = format!("{}1", "-".repeat(300));
+    assert!(parse_expr(&deep_unary).is_err());
+    assert!(parse_wolfram(&deep_unary).is_err());
+
+    // 2. Session self-referential / exponential expansion guard
+    let k = QuantumMathKernel::new();
+    let r_def = k.dispatch("wolfram_eval", &json!({ "expression": "g[x_] := g[x] + g[x]", "session": "blowup" }));
+    assert!(r_def.ok);
+    let r_eval = k.dispatch("wolfram_eval", &json!({ "expression": "g[1]", "session": "blowup" }));
+    assert!(r_eval.ok);
+
+    // 3. monte_carlo malformed short bound returns structured error instead of panicking
+    let mc_err = k.dispatch("calculus_integrate", &json!({
+        "operation": "monte_carlo",
+        "expression": "x^2",
+        "bounds": [["x", 0.0]]
+    }));
+    assert!(!mc_err.ok);
+
+    // 4. partial_trace_state bounds/duplicate validation & exact Bell state reduced density matrix
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let bell = vec![
+        Complex64::new(s, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(s, 0.0),
+    ];
+    assert!(partial_trace_state(&bell, 2, &[2]).is_err());
+    assert!(partial_trace_state(&bell, 2, &[0, 0]).is_err());
+    let rho_a = partial_trace_state(&bell, 2, &[0]).unwrap();
+    assert!((rho_a[(0, 0)].re - 0.5).abs() < 1e-12);
+    assert!((rho_a[(1, 1)].re - 0.5).abs() < 1e-12);
+    assert!(rho_a[(0, 1)].norm() < 1e-12);
+    assert!(rho_a[(1, 0)].norm() < 1e-12);
+
+    // 5. compute_pi caching consistency across 100 -> 30 -> 150 digits
+    for (d, expected_prefix) in [
+        (100, "3.14159265358979323846264338327950288"),
+        (30, "3.14159265358979323846264338328"), // half-even rounded from ...2795...
+        (150, "3.14159265358979323846264338327950288"),
+    ] {
+        let p = compute_pi(d).unwrap().to_string();
+        assert!(p.starts_with(expected_prefix), "pi({d}) = {p}");
+    }
+
+    // 6. riemann_zeta_f64 accuracy (using cached Borwein table)
+    let z2_expected = std::f64::consts::PI.powi(2) / 6.0;
+    let z4_expected = std::f64::consts::PI.powi(4) / 90.0;
+    assert!((riemann_zeta_f64(2.0) - z2_expected).abs() < 1e-12);
+    assert!((riemann_zeta_f64(4.0) - z4_expected).abs() < 1e-12);
 }

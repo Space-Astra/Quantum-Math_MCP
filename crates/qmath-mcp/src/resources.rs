@@ -1,42 +1,65 @@
 //! Built-in MCP Resources exposing Wolfram syntax guides, CODATA constants, and live session state.
 
+use std::sync::OnceLock;
+
 use qmath_kernel::QuantumMathKernel;
 use qmath_kernel::engines::units::CODATA_CONSTANTS;
 use serde_json::{Value, json};
 
-pub fn list_resources_json() -> Vec<Value> {
-    vec![
-        json!({
-            "uri": "qmath://guide/wolfram-syntax",
-            "name": "QuantumMath Wolfram Language & LaTeX Syntax Guide",
-            "description": "Quick reference for supported Wolfram Language commands, LaTeX inputs, and session variables.",
-            "mimeType": "text/markdown"
-        }),
-        json!({
-            "uri": "qmath://catalog/codata-constants",
-            "name": "CODATA 2022 Physical & Astronomical Constants Catalog",
-            "description": "Full table of exact & measured physical constants with uncertainties and SI units.",
+pub fn list_resources_json() -> &'static [Value] {
+    static RESOURCES: OnceLock<Vec<Value>> = OnceLock::new();
+    RESOURCES.get_or_init(|| {
+        vec![
+            json!({
+                "uri": "qmath://guide/wolfram-syntax",
+                "name": "QuantumMath Wolfram Language & LaTeX Syntax Guide",
+                "description": "Quick reference for supported Wolfram Language commands, LaTeX inputs, and session variables.",
+                "mimeType": "text/markdown"
+            }),
+            json!({
+                "uri": "qmath://catalog/codata-constants",
+                "name": "CODATA 2022 Physical & Astronomical Constants Catalog",
+                "description": "Full table of exact & measured physical constants with uncertainties and SI units.",
+                "mimeType": "application/json"
+            }),
+            json!({
+                "uri": "qmath://session/default",
+                "name": "Default Notebook Session State",
+                "description": "Live snapshot of variables, user functions, assumptions, and history in the default session.",
+                "mimeType": "application/json"
+            }),
+            json!({
+                "uri": "qmath://guide/formal-verification",
+                "name": "QuantumMath Formal Verification Guide",
+                "description": "Reference for Exact SMT (QF_LRA/QF_LIA/QF_BV), Sturm/SOS Inequality Proving, Induction, Hoare WP Program Verification, CTL Model Checking, and Proof Auditing.",
+                "mimeType": "text/markdown"
+            }),
+            json!({
+                "uri": "qmath://guide/lean4-prover",
+                "name": "QuantumMath Built-in Lean 4 Dependent Type Prover Guide",
+                "description": "Reference for Lean 4 syntax, Curry-Howard proof terms, interactive tactic REPL (22 tactics), and Lean 4 export.",
+                "mimeType": "text/markdown"
+            }),
+            json!({
+                "uri": "qmath://guide/advanced-math-tools",
+                "name": "QuantumMath Expanded Math Tools Guide (Abstract Algebra, DiffGeom, Game/Info, Signal/Control, PDE/Chaos)",
+                "description": "Quick reference for the 5 expanded engines: abstract_algebra, tensor_diffgeom, game_information, signal_control, and pde_dynamical.",
+                "mimeType": "text/markdown"
+            }),
+        ]
+    })
+}
+
+pub fn list_resource_templates_json() -> &'static [Value] {
+    static TEMPLATES: OnceLock<Vec<Value>> = OnceLock::new();
+    TEMPLATES.get_or_init(|| {
+        vec![json!({
+            "uriTemplate": "qmath://session/{name}",
+            "name": "Named Notebook Session State",
+            "description": "Live snapshot of variables, user functions, assumptions, and history in any named session.",
             "mimeType": "application/json"
-        }),
-        json!({
-            "uri": "qmath://session/default",
-            "name": "Default Notebook Session State",
-            "description": "Live snapshot of variables, user functions, assumptions, and history in the default session.",
-            "mimeType": "application/json"
-        }),
-        json!({
-            "uri": "qmath://guide/formal-verification",
-            "name": "QuantumMath Formal Verification Guide",
-            "description": "Reference for Exact SMT (QF_LRA/QF_LIA/QF_BV), Sturm/SOS Inequality Proving, Induction, Hoare WP Program Verification, CTL Model Checking, and Proof Auditing.",
-            "mimeType": "text/markdown"
-        }),
-        json!({
-            "uri": "qmath://guide/lean4-prover",
-            "name": "QuantumMath Built-in Lean 4 Dependent Type Prover Guide",
-            "description": "Reference for Lean 4 syntax, Curry-Howard proof terms, interactive tactic REPL (22 tactics), and Lean 4 export.",
-            "mimeType": "text/markdown"
-        }),
-    ]
+        })]
+    })
 }
 
 pub fn read_resource(kernel: &QuantumMathKernel, uri: &str) -> Result<Value, String> {
@@ -69,8 +92,12 @@ pub fn read_resource(kernel: &QuantumMathKernel, uri: &str) -> Result<Value, Str
                 }]
             }))
         }
-        "qmath://session/default" => {
-            let snap = kernel.sessions.with_session(Some("default"), |s| s.inspect_json());
+        session_uri if session_uri.starts_with("qmath://session/") => {
+            let sname = session_uri.trim_start_matches("qmath://session/").trim();
+            if sname.is_empty() {
+                return Err("Session name cannot be empty in 'qmath://session/{name}'.".into());
+            }
+            let snap = kernel.sessions.with_session(Some(sname), |s| s.inspect_json());
             let text = serde_json::to_string_pretty(&snap).unwrap_or_default();
             Ok(json!({
                 "contents": [{
@@ -94,6 +121,13 @@ pub fn read_resource(kernel: &QuantumMathKernel, uri: &str) -> Result<Value, Str
                 "text": LEAN4_GUIDE_MD
             }]
         })),
+        "qmath://guide/advanced-math-tools" => Ok(json!({
+            "contents": [{
+                "uri": uri,
+                "mimeType": "text/markdown",
+                "text": ADVANCED_MATH_GUIDE_MD
+            }]
+        })),
         other => Err(format!("Unknown resource URI '{other}'.")),
     }
 }
@@ -108,6 +142,7 @@ const WOLFRAM_GUIDE_MD: &str = r#"# QuantumMath-MCP (Pure-Rust Kernel) Quick Ref
 - **Precision**: `N[Pi, 100]`, `N[Sqrt[2], 80]`, `ContinuedFraction[Pi, 12]`, `RootApproximant[1.618033988749895]`
 - **Linear Algebra**: `Det[{{1,2},{3,4}}]`, `Inverse[{{1,2},{3,4}}]`, `RowReduce[{{1,2,3},{4,5,6}}]`, `Eigenvalues[{{2,1},{1,2}}]`, `CharacteristicPolynomial[{{1,2},{3,4}}, lambda]`, `MatrixExp[{{0,1},{-1,0}}]`
 - **Number Theory**: `PrimeQ[997]`, `FactorInteger[2026]`, `Divisors[360]`, `EulerPhi[100]`, `GCD[48, 18]`, `PowerMod[2, 1000, 1000000007]`, `Fibonacci[100]`, `PartitionsP[50]`
+- **Expanded Built-ins**: `Entropy[{p1, p2, ...}]`, `Convolve[{...}, {...}]`, `RouthHurwitz[{a_n, ..., a_0}]`, `PermutationOrder[{...}]`, `PermutationCycles[{...}]`
 - **Session State**: `a = 5`, `f[x_] := x^3 - 1`, `f[a]`, `%` (last output), `%2` (second output), `expr /. x -> 3`
 - **LaTeX Input**: `\frac{x^2 - 1}{x - 1}`, `\sqrt{x^2 + 1}`, `\sin^2(x) + \cos^2(x)`
 "#;
@@ -135,4 +170,27 @@ const LEAN4_GUIDE_MD: &str = r#"# QuantumMath Built-in Lean 4 Prover (`lean_prov
 - **Rewriting & Simplification**: `rw [h, ← h2]`, `simp`, `simp [h]`
 - **Mathlib Automation (Exact Rust Engines)**: `ring` (CAS polynomial), `linarith` (Exact BigRational QF_LRA), `omega` (Exact QF_LIA + `Nat >= 0`), `nlinarith` / `positivity` (Exact Sturm/SOS), `tauto` / `decide` (DPLL SAT + WHNF), `bv_decide` (Exact QF_BV bit-blasting)
 - **Interactive Tree Search**: `start_proof` -> `apply_tactic` -> `undo_tactic` -> `proof_state` -> `export_lean4`
+"#;
+
+const ADVANCED_MATH_GUIDE_MD: &str = r#"# QuantumMath Expanded Math Tools Guide
+
+1. **`abstract_algebra`**:
+   - `permutation_ops`: S_n cycles, parity/sign, order, powers, composition, subgroup generation (`generators`).
+   - `group_analyze`: Finite group Cayley table verifier (`Z_n`, `D_n`, `S_3`, `V_4`, `Q_8` or custom).
+   - `gf_poly` / `gf_field` / `gf_matrix`: GF(p)[x] arithmetic, Rabin irreducibility test, GF(p^n) extension arithmetic & primitivity, exact GF(p) matrix algebra.
+   - `linear_code`: [n,k,d] linear codes over GF(p), parity-check H, exact min distance & syndrome/nearest-codeword decoding.
+2. **`tensor_diffgeom`**:
+   - `metric_geometry`: Symbolic inverse metric, Christoffel symbols, Riemann/Ricci/Einstein tensors, numeric Kretschmann scalar.
+   - `curve_frenet`: Frenet-Serret frame (T, N, B), curvature κ, torsion τ, arc length.
+   - `surface_forms`: First (E,F,G) & Second (L,M,N) fundamental forms, Gaussian K, Mean H, principal curvatures.
+   - `tensor_ops`: ND-tensor `einsum`, `outer`, `contract`, `symmetrize`, `antisymmetrize`.
+3. **`game_information`**:
+   - Information theory: `entropy`, `divergence`, `mutual_info`, `channel_capacity` (Blahut-Arimoto), `huffman_code`.
+   - Game theory: `zero_sum_game` (Simplex LP minimax), `nash_equilibrium` (pure + IESDS + exact rational mixed support enumeration), `shapley_value` (+ Core check).
+4. **`signal_control`**:
+   - DSP: `convolution` (linear/circular/xcorr/ACF/PACF), `spectral_analysis` (windowed FFT / Welch PSD), `digital_filter` (FIR, 2nd-order Butterworth, lfilter/filtfilt, freq_response).
+   - Control & Estimation: `control_system` (exact Routh-Hurwitz, transfer poles/zeros/step response, Bode & margins, state-space controllability/observability), `kalman_filter`.
+5. **`pde_dynamical`**:
+   - PDEs: `heat_1d` (Crank-Nicolson), `wave_1d` (leapfrog + CFL check), `poisson_2d` (optimal-ω SOR).
+   - Chaos & Nonlinear Dynamics: `dynamical_system` (Jacobian stability & RK4 maximal Lyapunov exponent), `discrete_map` (orbit, exact Lyapunov, period detection & bifurcation sweep).
 "#;

@@ -212,8 +212,8 @@ pub fn exact_rref(mat: &[Vec<BigRational>]) -> (Vec<Vec<BigRational>>, Vec<usize
         }
         let pv = a[row][col].clone();
         if !pv.is_one() {
-            for c in col..n {
-                a[row][c] = &a[row][c] / &pv;
+            for cell in &mut a[row][col..n] {
+                *cell = &*cell / &pv;
             }
             steps.push(format!("R{} <- R{} / ({pv})", row + 1, row + 1));
         }
@@ -336,8 +336,8 @@ pub fn exact_trace(mat: &[Vec<BigRational>]) -> MathResult<BigRational> {
         return Err(MathError::Dimension("Trace requires a square matrix.".into()));
     }
     let mut tr = BigRational::zero();
-    for i in 0..n {
-        tr += &mat[i][i];
+    for (i, row) in mat.iter().enumerate().take(n) {
+        tr += &row[i];
     }
     Ok(tr)
 }
@@ -358,8 +358,8 @@ pub fn exact_charpoly(mat: &[Vec<BigRational>], var: &str) -> MathResult<(Poly, 
         } else {
             let mut shifted = m_cur.clone();
             let c_prev = coeffs[n - k + 1].clone();
-            for i in 0..n {
-                shifted[i][i] += &c_prev;
+            for (i, row) in shifted.iter_mut().enumerate().take(n) {
+                row[i] += &c_prev;
             }
             m_cur = rat_matmul(mat, &shifted)?;
         }
@@ -713,8 +713,8 @@ pub fn dispatch_linalg(op: &str, params: &Value) -> MathResult<Value> {
                 let mut base = if k < 0 { exact_inverse(&rm)? } else { rm };
                 let mut e = k.unsigned_abs();
                 let mut acc = vec![vec![BigRational::zero(); n]; n];
-                for i in 0..n {
-                    acc[i][i] = BigRational::one();
+                for (i, row) in acc.iter_mut().enumerate().take(n) {
+                    row[i] = BigRational::one();
                 }
                 while e > 0 {
                     if e & 1 == 1 {
