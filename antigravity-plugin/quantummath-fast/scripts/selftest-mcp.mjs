@@ -1,0 +1,212 @@
+/**
+ * End-to-end stdio JSON-RPC 2.0 selftest for the Antigravity `quantummath-fast` MCP proxy.
+ *
+ * Tests:
+ * 1. Handshake (`initialize`) & `tools/list` (exactly 4 tools)
+ * 2. `qm_eval` miss -> LRU cache hit (< 1 ms, exact="pi/2", pods stripped)
+ * 3. `qm_batch` 6-way parallel burst (incl. 64-bit `x * y == y * x` and symbolic `det`)
+ * 4. `qm_batch` 3-step stateful pipeline (`cache_hits === 0`, result "50")
+ * 5. `qm_call` 64-bit `x*(y+z)==x*y+x*z` `timeout_ms: 50` -> UNKNOWN / reason="timeout"
+ * 6. `qm_call` 32-bit `(x&y)+(x|y)==x+y` `max_conflicts: 1` -> UNKNOWN / reason="conflict_limit"
+ * 7. `qm_status` with `bench: true` (respawns === 0, toolCount === 35)
+ * 8. Graceful exit on `stdin.end()` within 2s (no orphan child)
+ */
+
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import readline from 'node:readline'
+import { fileURLToPath } from 'node:url'
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
+const PROXY_JS = process.env.QMATH_PROXY_JS || resolve(SCRIPT_DIR, '../server/mcp-proxy.mjs')
+const BIN_PATH = process.env.QMATH_BIN || 'F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe'
+
+async function main() {
+  assert.ok(existsSync(PROXY_JS), `Proxy not found: ${PROXY_JS}`)
+  assert.ok(existsSync(BIN_PATH), `Binary not found: ${BIN_PATH}`)
+
+  const child = spawn(process.execPath, [PROXY_JS], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, QMATH_BIN: BIN_PATH },
+    windowsHide: true,
+  })
+
+  let stderrTail = ''
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (d) => {
+    stderrTail = (stderrTail + d).slice(-1000)
+  })
+
+  const pending = new Map()
+  let nextId = 1
+  const rl = readline.createInterface({ input: child.stdout })
+  rl.on('line', (line) => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    const msg = JSON.parse(trimmed)
+    if (msg.id != null && pending.has(msg.id)) {
+      const rec = pending.get(msg.id)
+      pending.delete(msg.id)
+      clearTimeout(rec.timer)
+      if (msg.error) rec.reject(new Error(`RPC error: ${JSON.stringify(msg.error)}`))
+      else rec.resolve(msg)
+    }
+  })
+
+  function rpc(method, params = {}, timeoutMs = 15000) {
+    const id = nextId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(new Error(`RPC timeout (${timeoutMs} ms) on ${method}; stderr=${stderrTail}`))
+      }, timeoutMs)
+      pending.set(id, { resolve, reject, timer })
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+  }
+
+  async function callTool(name, args = {}) {
+    const msg = await rpc('tools/call', { name, arguments: args })
+    const text = msg.result.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n')
+    return { raw: msg.result, data: JSON.parse(text) }
+  }
+
+  try {
+    // 1. Handshake + tools/list
+    const init = await rpc('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'selftest-mcp', version: '1.0.0' },
+    })
+    assert.equal(init.result.serverInfo.name, 'quantummath-fast')
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+
+    const list = await rpc('tools/list')
+    const toolNames = list.result.tools.map((t) => t.name).sort()
+    assert.deepEqual(toolNames, ['qm_batch', 'qm_call', 'qm_eval', 'qm_status'])
+    console.log(`OK   tools/list (${toolNames.join(', ')})`)
+
+    // 2. qm_eval miss -> LRU cache hit
+    const r1 = (await callTool('qm_eval', { expression: 'Integrate[Sin[x]^2, {x, 0, Pi}]' })).data
+    assert.equal(r1.ok, true)
+    assert.equal(r1.cached, false)
+    assert.equal(r1.exact, 'pi/2')
+    assert.equal(r1.pods, undefined, 'pods must be stripped by default')
+
+    const r2 = (await callTool('qm_eval', { expression: 'Integrate[Sin[x]^2, {x, 0, Pi}]' })).data
+    assert.equal(r2.ok, true)
+    assert.equal(r2.cached, true)
+    assert.ok(r2.wall_ms < 1.0, `cache hit too slow: ${r2.wall_ms} ms`)
+    console.log(`OK   qm_eval miss=${r1.wall_ms} ms -> hit=${r2.wall_ms} ms (exact=${r1.exact})`)
+
+    // 3. qm_batch 6-way parallel
+    const par = (
+      await callTool('qm_batch', {
+        mode: 'parallel',
+        calls: [
+          { id: 'gauss', tool: 'wolfram_eval', args: { expression: 'Integrate[Exp[-x^2], {x, -Infinity, Infinity}]', include_pods: false }, nocache: true },
+          { id: 'bsm', tool: 'financial_actuarial', operation: 'option_pricing', args: { spot: 100, strike: 100, time: 1, rate: 0.05, volatility: 0.2 }, nocache: true },
+          { id: 'chem', tool: 'bio_chem_math', operation: 'stoichiometry_balance', args: { equation: 'KMnO4 + HCl -> KCl + MnCl2 + H2O + Cl2' }, nocache: true },
+          { id: 'bv64', tool: 'formal_verify', operation: 'smt_bv', args: { bit_width: 64, theorem: 'x * y == y * x' }, nocache: true },
+          { id: 'det', tool: 'linear_algebra', operation: 'det', args: { matrix: [['a', 'b'], ['c', 'd']] }, nocache: true },
+          { id: 'hung', tool: 'operations_research', operation: 'assignment_hungarian', args: { cost_matrix: [[9, 2, 7], [6, 4, 3], [5, 8, 1]] }, nocache: true },
+        ],
+      })
+    ).data
+    assert.equal(par.ok, true, JSON.stringify(par))
+    assert.equal(par.succeeded, 6)
+    const byId = Object.fromEntries(par.results.map((r) => [r.id, r.data]))
+    assert.equal(byId.gauss.exact, 'sqrt(pi)')
+    assert.deepEqual(byId.chem.result.coefficients, ['2', '16', '2', '2', '8', '5'])
+    assert.equal(byId.bv64.result.status, 'PROVED')
+    assert.equal(byId.det.result.mode, 'symbolic')
+    assert.equal(byId.hung.result.total_cost, 9)
+    console.log(`OK   qm_batch 6-way parallel: total=${par.total_wall_ms} ms (bv64=${byId.bv64.elapsed_ms} ms, det=${byId.det.result.exact})`)
+
+    // 4. qm_batch stateful pipeline
+    const pipe = (
+      await callTool('qm_batch', {
+        mode: 'pipeline',
+        session: 'agy_pipe',
+        stop_on_error: true,
+        calls: [
+          { id: 'def', tool: 'session_manage', operation: 'define_var', args: { name: 'k_pipe', value: '7' } },
+          { id: 'use', tool: 'wolfram_eval', args: { expression: 'k_pipe^2 + 1', include_pods: false } },
+          { id: 'sol', tool: 'equation_solve', operation: 'solve', args: { equation: 'x^2 - 5*x + 6 == 0', variable: 'x' } },
+        ],
+      })
+    ).data
+    assert.equal(pipe.ok, true, JSON.stringify(pipe))
+    assert.equal(pipe.cache_hits, 0)
+    assert.equal(pipe.results[1].data.exact, '50')
+    console.log(`OK   qm_batch 3-step pipeline: total=${pipe.total_wall_ms} ms`)
+
+    // 5. qm_call real 64-bit wall-clock timeout
+    const to = (
+      await callTool('qm_call', {
+        tool: 'formal_verify',
+        operation: 'smt_bv',
+        args: { bit_width: 64, theorem: 'x * (y + z) == x * y + x * z', timeout_ms: 50 },
+      })
+    ).data
+    assert.equal(to.ok, true, JSON.stringify(to))
+    assert.equal(to.result.status, 'UNKNOWN')
+    assert.equal(to.result.reason, 'timeout')
+    assert.equal(to.result.valid, null)
+    console.log(`OK   qm_call smt_bv 64-bit timeout_ms=50 -> status=${to.result.status}, reason=${to.result.reason} (${to.elapsed_ms} ms)`)
+
+    // 6. qm_call conflict_limit UNKNOWN semantics
+    const cl = (
+      await callTool('qm_call', {
+        tool: 'formal_verify',
+        operation: 'smt_bv',
+        args: { bit_width: 32, theorem: '(x & y) + (x | y) == x + y', max_conflicts: 1 },
+      })
+    ).data
+    assert.equal(cl.ok, true, JSON.stringify(cl))
+    assert.equal(cl.result.status, 'UNKNOWN')
+    assert.equal(cl.result.reason, 'conflict_limit')
+    assert.equal(cl.result.valid, null)
+    console.log(`OK   qm_call smt_bv max_conflicts=1 -> status=${cl.result.status}, reason=${cl.result.reason}`)
+
+    // 7. qm_status with live bench
+    const st = (await callTool('qm_status', { bench: true })).data
+    assert.equal(st.ok, true)
+    assert.equal(st.stats.respawns, 0, `unexpected respawns: ${st.stats.respawns}`)
+    assert.equal(st.stats.toolCount, 35, `expected 35 tools, got ${st.stats.toolCount}`)
+    console.log(
+      `OK   qm_status (alive=${st.stats.alive}, respawns=${st.stats.respawns}, tools=${st.stats.toolCount}, p50=${st.stats.p50WallMs} ms, avgEngine=${st.stats.avgEngineMs} ms, cacheHitRate=${st.stats.cacheHitRate}%)`,
+    )
+    console.log(`     bench: ${JSON.stringify(st.bench)}`)
+
+    // 8. Graceful exit on stdin.end() within 2s
+    const exitCode = await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Proxy did not exit cleanly within 2000 ms')), 2000)
+      child.once('exit', (code) => {
+        clearTimeout(t)
+        resolve(code)
+      })
+      child.stdin.end()
+    })
+    assert.equal(exitCode, 0, `expected exit code 0, got ${exitCode}`)
+    console.log('OK   clean shutdown (exit code 0)')
+    console.log('\nALL ANTIGRAVITY QUANTUMMATH-FAST MCP SELFTESTS PASSED!')
+  } finally {
+    rl.close()
+    try {
+      child.stdin.end()
+    } catch {
+      /* ignore */
+    }
+    if (child.exitCode === null) {
+      child.kill()
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error('FATAL:', err)
+  process.exitCode = 1
+})

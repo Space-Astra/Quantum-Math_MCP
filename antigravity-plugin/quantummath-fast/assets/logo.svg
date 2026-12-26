@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="qm-bg" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="qm-bolt" x1="68" y1="24" x2="98" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="96" height="96" rx="24" fill="url(#qm-bg)"/>
+  <circle cx="58" cy="64" r="24" stroke="#FFFFFF" stroke-width="10"/>
+  <path d="M70 76 L86 92" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"/>
+  <path d="M84 26 L68 54 H81 L74 78 L98 46 H84 L92 26 Z" fill="url(#qm-bolt)" stroke="#1E1B4B" stroke-width="2" stroke-linejoin="round"/>
+</svg>

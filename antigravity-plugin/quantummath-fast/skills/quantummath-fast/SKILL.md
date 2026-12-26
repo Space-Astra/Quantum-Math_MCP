@@ -1,0 +1,45 @@
+---
+name: quantummath-fast
+description: >-
+  Use this skill when calling QuantumMath-MCP (35 pure-Rust math, CAS, symbolic matrix, ODE/PDE,
+  formal verification, Lean 4, and cross-domain engines) through the `quantummath-fast` Antigravity
+  MCP proxy plugin (`qm_eval`, `qm_batch`, `qm_call`, `qm_status`).
+---
+
+# QuantumMath Fast Skill (Antigravity)
+
+This skill pairs with the `quantummath-fast` plugin, which collapses **35 lazy MCP tool schemas**
+into **4 ultra-compact tools** backed by a persistent warm `quantummath-mcp.exe` process,
+4-worker Rust pool multiplexing, LRU caching, and payload compaction.
+
+## 1. Routing Table (`call_mcp_tool` with `ServerName="quantummath-fast_quantummath-fast"`)
+
+| Use Case | Tool | Why |
+| :--- | :--- | :--- |
+| Single Wolfram / CAS / LaTeX expression | `qm_eval` | `pods: false` + `compact: true` + LRU cache (< 0.05 ms hit) |
+| 2+ independent calculations or proofs | `qm_batch(mode="parallel")` | 1 round-trip multiplexed into the 4-worker Rust pool |
+| Multi-step stateful derivation | `qm_batch(mode="pipeline", session="...")` | Named session, ordered execution, cache automatically skipped |
+| Any of the 35 specialized domain engines | `qm_call(tool, operation, args)` | Direct dispatch without reading lazy schemas |
+| Plot requiring inline PNG output | `qm_call(tool="math_plot", ..., include_image=true)` | Forwards raw MCP `image` content block only when requested |
+| Health check, latency metrics, live bench, cache reset | `qm_status` | `{ "bench"?: true, "clear_cache"?: true }` |
+
+## 2. Token-Saving & Throughput Rules
+
+1. **Batch first**: Combine independent sub-questions, cross-domain checks, or parameter sweeps into one `qm_batch` (up to 32 items).
+2. **Stay compact**: Leave `pods: false` and `compact: true` unless step-by-step pods are explicitly requested.
+3. **Bound hard proofs**: Pass explicit `timeout_ms` (e.g. `500`–`3000`) and/or `max_conflicts` for hard `smt_bv` or high-dimensional numerical queries.
+4. **Bypass cache when needed**: Set `nocache: true` to force recomputation. The proxy automatically skips caching `session_manage`, `lean_prove`, `math_plot`, calls with `session`, stateful Wolfram assignments (`=`, `:=`, `%`, `/.`), errors, and `UNKNOWN` results.
+
+## 3. Exactness & Honesty Guardrails
+
+- **`equation_solve` / `wolfram_eval`**: Inspect `is_exact` / `all_exact`. When `exact: null` or `is_exact: false`, treat `approx` strictly as a numeric approximation, never an exact algebraic solution.
+- **`linear_algebra` (`eigen`)**: Distinguish `eigenvalues_exact` / `eigenvectors_exact` from float `eigenvalues_approx`. Symbolic matrices up to 6×6 work natively on `det`, `trace`, `transpose`, `inverse`, `multiply`, `charpoly`, `solve_linear`, and 2×2 `eigen`.
+- **`formal_verify` (`smt_bv`)**: Supports `bit_width: 1..=64` with `*`, `0b`, `>>>`, `s<`/`s<=`/`s>`/`s>=`, `rotl`/`rotr`. When `status: "UNKNOWN"` (`valid: null`), report the exact `reason` (`"conflict_limit"` vs `"timeout"`) and **never** report it as `PROVED`.
+- **`number_theory` (`factor_int`)**: Accepts both plain integer and scientific-notation integer strings (e.g. `"1.23e28"`).
+
+## 4. Progressive-Disclosure References
+
+Load only what you need:
+
+- [references/tools-cheatsheet.md](references/tools-cheatsheet.md) — Compact `operation` & argument reference for all 35 engines (including upgraded CAS, symbolic matrices, ODEs, `smt_bv` ops, and 27 Lean 4 tactics).
+- [references/fast-recipes.md](references/fast-recipes.md) — Ready-to-use `call_mcp_tool` payloads for `qm_batch`, bounded `smt_bv`, `math_plot` PNG forwarding, and `qm_status`.

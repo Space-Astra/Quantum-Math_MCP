@@ -1,0 +1,17 @@
+{
+  "name": "quantummath-fast",
+  "displayName": "QuantumMath Fast",
+  "version": "1.0.0",
+  "description": "High-speed Antigravity accelerator for QuantumMath-MCP: 4-tool warm-stdio MCP proxy (parallel/pipeline batching, LRU cache, compact payloads), always-on routing rules, and progressive-disclosure math skill.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Space-Astra",
+    "url": "https://github.com/Space-Astra"
+  },
+  "repository": "https://github.com/Space-Astra/Quantum-Math_MCP",
+  "suggestedPrompts": [
+    "Batch-evaluate Integrate[Sin[x]^2, {x, 0, Pi}] and prove 64-bit x * y == y * x with quantummath-fast",
+    "Compute symbolic det([[\"a\",\"b\"],[\"c\",\"d\"]]) and FullSimplify[tan(x)*cos(x)] using qm_batch",
+    "Run qm_status with bench=true to check QuantumMath Fast cache and latency metrics"
+  ]
+}
