@@ -4,15 +4,15 @@
 //! in $O(w)$ gates, then solves with Pure-Rust CDCL (`2-Watched Literals`, `1-UIP`, `VSIDS`, Luby
 //! restarts) under a cooperative deadline and conflict budget.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::engines::logic::{SatOutcomeRaw, solve_cnf_cdcl};
+use crate::engines::logic::{SatOutcomeRaw, SatStopReason, solve_cnf_cdcl};
 use crate::safety::{MathError, MathResult};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum BvExpr {
     Const(u64),
     Var(String),
@@ -25,6 +25,282 @@ enum BvExpr {
     Xor(Box<BvExpr>, Box<BvExpr>),
     Shl(Box<BvExpr>, usize),
     Shr(Box<BvExpr>, usize),
+}
+
+#[inline]
+fn mask_for(width: usize) -> u64 {
+    if width >= 64 { u64::MAX } else { (1u64 << width) - 1 }
+}
+
+fn collect_expr_vars(e: &BvExpr, out: &mut Vec<String>) {
+    match e {
+        BvExpr::Const(_) => {}
+        BvExpr::Var(s) => {
+            if !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+        BvExpr::Not(a) | BvExpr::Neg(a) | BvExpr::Shl(a, _) | BvExpr::Shr(a, _) => {
+            collect_expr_vars(a, out);
+        }
+        BvExpr::Add(a, b)
+        | BvExpr::Sub(a, b)
+        | BvExpr::And(a, b)
+        | BvExpr::Or(a, b)
+        | BvExpr::Xor(a, b) => {
+            collect_expr_vars(a, out);
+            collect_expr_vars(b, out);
+        }
+    }
+}
+
+fn collect_pred_vars(p: &BvPred, out: &mut Vec<String>) {
+    match p {
+        BvPred::Eq(a, b)
+        | BvPred::Ne(a, b)
+        | BvPred::Ult(a, b)
+        | BvPred::Ule(a, b)
+        | BvPred::Ugt(a, b)
+        | BvPred::Uge(a, b) => {
+            collect_expr_vars(a, out);
+            collect_expr_vars(b, out);
+        }
+        BvPred::And(a, b) | BvPred::Or(a, b) | BvPred::Implies(a, b) => {
+            collect_pred_vars(a, out);
+            collect_pred_vars(b, out);
+        }
+        BvPred::Not(a) => collect_pred_vars(a, out),
+    }
+}
+
+fn flatten_add(e: BvExpr, sign: i64, mask: u64, const_acc: &mut u64, terms: &mut BTreeMap<BvExpr, i64>) {
+    match e {
+        BvExpr::Const(c) => {
+            let cm = c & mask;
+            if sign > 0 {
+                *const_acc = const_acc.wrapping_add(cm) & mask;
+            } else {
+                *const_acc = const_acc.wrapping_sub(cm) & mask;
+            }
+        }
+        BvExpr::Add(a, b) => {
+            flatten_add(*a, sign, mask, const_acc, terms);
+            flatten_add(*b, sign, mask, const_acc, terms);
+        }
+        BvExpr::Neg(inner) => {
+            flatten_add(*inner, -sign, mask, const_acc, terms);
+        }
+        other => {
+            *terms.entry(other).or_insert(0) += sign;
+        }
+    }
+}
+
+fn flatten_and(e: BvExpr, mask: u64, const_acc: &mut u64, terms: &mut BTreeSet<BvExpr>) {
+    match e {
+        BvExpr::Const(c) => *const_acc &= c & mask,
+        BvExpr::And(a, b) => {
+            flatten_and(*a, mask, const_acc, terms);
+            flatten_and(*b, mask, const_acc, terms);
+        }
+        other => {
+            terms.insert(other);
+        }
+    }
+}
+
+fn flatten_or(e: BvExpr, mask: u64, const_acc: &mut u64, terms: &mut BTreeSet<BvExpr>) {
+    match e {
+        BvExpr::Const(c) => *const_acc |= c & mask,
+        BvExpr::Or(a, b) => {
+            flatten_or(*a, mask, const_acc, terms);
+            flatten_or(*b, mask, const_acc, terms);
+        }
+        other => {
+            terms.insert(other);
+        }
+    }
+}
+
+fn flatten_xor(e: BvExpr, mask: u64, const_acc: &mut u64, terms: &mut BTreeSet<BvExpr>) {
+    match e {
+        BvExpr::Const(c) => *const_acc ^= c & mask,
+        BvExpr::Xor(a, b) => {
+            flatten_xor(*a, mask, const_acc, terms);
+            flatten_xor(*b, mask, const_acc, terms);
+        }
+        BvExpr::Not(inner) => {
+            *const_acc ^= mask;
+            flatten_xor(*inner, mask, const_acc, terms);
+        }
+        other => {
+            if !terms.remove(&other) {
+                terms.insert(other);
+            }
+        }
+    }
+}
+
+/// Sound word-level AC/algebraic canonicalizer over Z/2^w Z.
+fn normalize_bv_expr(e: &BvExpr, w: usize) -> BvExpr {
+    let mask = mask_for(w);
+    match e {
+        BvExpr::Const(c) => BvExpr::Const(c & mask),
+        BvExpr::Var(s) => BvExpr::Var(s.clone()),
+        BvExpr::Not(a) => match normalize_bv_expr(a, w) {
+            BvExpr::Const(c) => BvExpr::Const((!c) & mask),
+            BvExpr::Not(inner) => *inner,
+            other => BvExpr::Not(Box::new(other)),
+        },
+        BvExpr::Neg(a) => match normalize_bv_expr(a, w) {
+            BvExpr::Const(c) => BvExpr::Const(c.wrapping_neg() & mask),
+            BvExpr::Neg(inner) => *inner,
+            BvExpr::Add(x, y) => {
+                let nx = BvExpr::Neg(x);
+                let ny = BvExpr::Neg(y);
+                normalize_bv_expr(&BvExpr::Add(Box::new(nx), Box::new(ny)), w)
+            }
+            other => BvExpr::Neg(Box::new(other)),
+        },
+        BvExpr::Sub(a, b) => {
+            let expr = BvExpr::Add(a.clone(), Box::new(BvExpr::Neg(b.clone())));
+            normalize_bv_expr(&expr, w)
+        }
+        BvExpr::Add(a, b) => {
+            let na = normalize_bv_expr(a, w);
+            let nb = normalize_bv_expr(b, w);
+            let mut const_acc = 0u64;
+            let mut terms: BTreeMap<BvExpr, i64> = BTreeMap::new();
+            flatten_add(na, 1, mask, &mut const_acc, &mut terms);
+            flatten_add(nb, 1, mask, &mut const_acc, &mut terms);
+
+            let mut parts: Vec<BvExpr> = Vec::new();
+            for (term, cnt) in terms {
+                if cnt == 0 {
+                    continue;
+                }
+                let node = if cnt > 0 { term } else { BvExpr::Neg(Box::new(term)) };
+                for _ in 0..cnt.unsigned_abs() {
+                    parts.push(node.clone());
+                }
+            }
+            if const_acc != 0 || parts.is_empty() {
+                parts.push(BvExpr::Const(const_acc));
+            }
+            let mut iter = parts.into_iter();
+            let mut acc = iter.next().unwrap();
+            for p in iter {
+                acc = BvExpr::Add(Box::new(acc), Box::new(p));
+            }
+            acc
+        }
+        BvExpr::And(a, b) => {
+            let na = normalize_bv_expr(a, w);
+            let nb = normalize_bv_expr(b, w);
+            let mut const_acc = mask;
+            let mut terms: BTreeSet<BvExpr> = BTreeSet::new();
+            flatten_and(na, mask, &mut const_acc, &mut terms);
+            flatten_and(nb, mask, &mut const_acc, &mut terms);
+            if const_acc == 0 {
+                return BvExpr::Const(0);
+            }
+            for t in &terms {
+                if let BvExpr::Not(inner) = t
+                    && terms.contains(inner.as_ref())
+                {
+                    return BvExpr::Const(0);
+                }
+            }
+            let mut parts: Vec<BvExpr> = terms.into_iter().collect();
+            if const_acc != mask || parts.is_empty() {
+                parts.push(BvExpr::Const(const_acc));
+            }
+            let mut iter = parts.into_iter();
+            let mut acc = iter.next().unwrap();
+            for p in iter {
+                acc = BvExpr::And(Box::new(acc), Box::new(p));
+            }
+            acc
+        }
+        BvExpr::Or(a, b) => {
+            let na = normalize_bv_expr(a, w);
+            let nb = normalize_bv_expr(b, w);
+            let mut const_acc = 0u64;
+            let mut terms: BTreeSet<BvExpr> = BTreeSet::new();
+            flatten_or(na, mask, &mut const_acc, &mut terms);
+            flatten_or(nb, mask, &mut const_acc, &mut terms);
+            if const_acc == mask {
+                return BvExpr::Const(mask);
+            }
+            for t in &terms {
+                if let BvExpr::Not(inner) = t
+                    && terms.contains(inner.as_ref())
+                {
+                    return BvExpr::Const(mask);
+                }
+            }
+            let mut parts: Vec<BvExpr> = terms.into_iter().collect();
+            if const_acc != 0 || parts.is_empty() {
+                parts.push(BvExpr::Const(const_acc));
+            }
+            let mut iter = parts.into_iter();
+            let mut acc = iter.next().unwrap();
+            for p in iter {
+                acc = BvExpr::Or(Box::new(acc), Box::new(p));
+            }
+            acc
+        }
+        BvExpr::Xor(a, b) => {
+            let na = normalize_bv_expr(a, w);
+            let nb = normalize_bv_expr(b, w);
+            let mut const_acc = 0u64;
+            let mut terms: BTreeSet<BvExpr> = BTreeSet::new();
+            flatten_xor(na, mask, &mut const_acc, &mut terms);
+            flatten_xor(nb, mask, &mut const_acc, &mut terms);
+            if terms.is_empty() {
+                return BvExpr::Const(const_acc);
+            }
+            if terms.len() == 1 && const_acc == mask {
+                return BvExpr::Not(Box::new(terms.into_iter().next().unwrap()));
+            }
+            let mut parts: Vec<BvExpr> = terms.into_iter().collect();
+            if const_acc != 0 {
+                parts.push(BvExpr::Const(const_acc));
+            }
+            let mut iter = parts.into_iter();
+            let mut acc = iter.next().unwrap();
+            for p in iter {
+                acc = BvExpr::Xor(Box::new(acc), Box::new(p));
+            }
+            acc
+        }
+        BvExpr::Shl(a, k) => {
+            if *k >= w {
+                return BvExpr::Const(0);
+            }
+            let na = normalize_bv_expr(a, w);
+            if *k == 0 {
+                return na;
+            }
+            match na {
+                BvExpr::Const(c) => BvExpr::Const((c << k) & mask),
+                other => BvExpr::Shl(Box::new(other), *k),
+            }
+        }
+        BvExpr::Shr(a, k) => {
+            if *k >= w {
+                return BvExpr::Const(0);
+            }
+            let na = normalize_bv_expr(a, w);
+            if *k == 0 {
+                return na;
+            }
+            match na {
+                BvExpr::Const(c) => BvExpr::Const((c & mask) >> k),
+                other => BvExpr::Shr(Box::new(other), *k),
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -288,33 +564,63 @@ impl BitCircuit {
     fn blast_pred(&mut self, p: &BvPred, w: usize) -> i32 {
         match p {
             BvPred::Eq(a, b) => {
-                let ab = self.blast_expr(a, w);
-                let bb = self.blast_expr(b, w);
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_TRUE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
                 self.bv_eq(&ab, &bb)
             }
             BvPred::Ne(a, b) => {
-                let ab = self.blast_expr(a, w);
-                let bb = self.blast_expr(b, w);
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_FALSE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
                 -self.bv_eq(&ab, &bb)
             }
             BvPred::Ult(a, b) => {
-                let ab = self.blast_expr(a, w);
-                let bb = self.blast_expr(b, w);
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_FALSE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
                 self.bv_ult(&ab, &bb)
             }
             BvPred::Ugt(a, b) => {
-                let ab = self.blast_expr(a, w);
-                let bb = self.blast_expr(b, w);
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_FALSE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
                 self.bv_ult(&bb, &ab)
             }
             BvPred::Ule(a, b) => {
-                let ab = self.blast_expr(a, w);
-                let bb = self.blast_expr(b, w);
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_TRUE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
                 -self.bv_ult(&bb, &ab)
             }
             BvPred::Uge(a, b) => {
-                let ab = self.blast_expr(a, w);
-                let bb = self.blast_expr(b, w);
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_TRUE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
                 -self.bv_ult(&ab, &bb)
             }
             BvPred::And(a, b) => {
@@ -590,35 +896,85 @@ pub fn run_smt_bv(params: &Value) -> MathResult<Value> {
     let mut p = BvParser { toks, pos: 0 };
     let pred = p.parse_imp()?;
     let mut circuit = BitCircuit::new();
-    let blasted = circuit.blast_pred(&pred, width);
+    let mut input_vars = Vec::new();
+    collect_pred_vars(&pred, &mut input_vars);
 
-    let query = if prove { -blasted } else { blasted };
-    let outcome = if query == LIT_FALSE {
-        SatOutcomeRaw::Unsat
-    } else if query == LIT_TRUE {
-        // Satisfied trivially by any assignment (all-false variables)
-        SatOutcomeRaw::Sat(vec![true; circuit.num_vars()])
+    let outcome = if prove && let BvPred::Eq(a, b) = &pred {
+        let na = normalize_bv_expr(a, width);
+        let nb = normalize_bv_expr(b, width);
+        if na == nb {
+            circuit.vars = input_vars;
+            SatOutcomeRaw::Unsat
+        } else {
+            let ab = circuit.blast_expr(&na, width);
+            let bb = circuit.blast_expr(&nb, width);
+            let mut neq_bits = Vec::with_capacity(width);
+            let mut always_neq = false;
+            for (&ai, &bi) in ab.iter().zip(&bb) {
+                let d = circuit.xor(ai, bi);
+                if d == LIT_TRUE {
+                    always_neq = true;
+                    break;
+                }
+                if d != LIT_FALSE {
+                    neq_bits.push(d);
+                }
+            }
+            for v in input_vars {
+                if !circuit.vars.contains(&v) {
+                    circuit.vars.push(v);
+                }
+            }
+            if always_neq {
+                SatOutcomeRaw::Sat(vec![false; circuit.num_vars()])
+            } else if neq_bits.is_empty() {
+                SatOutcomeRaw::Unsat
+            } else {
+                circuit.clauses.push(neq_bits);
+                solve_cnf_cdcl(circuit.num_vars(), &circuit.clauses, Some(deadline), max_conflicts)
+            }
+        }
     } else {
-        circuit.clauses.push(vec![query]);
-        solve_cnf_cdcl(circuit.num_vars(), &circuit.clauses, Some(deadline), max_conflicts)
+        let blasted = circuit.blast_pred(&pred, width);
+        for v in input_vars {
+            if !circuit.vars.contains(&v) {
+                circuit.vars.push(v);
+            }
+        }
+        let query = if prove { -blasted } else { blasted };
+        if query == LIT_FALSE {
+            SatOutcomeRaw::Unsat
+        } else if query == LIT_TRUE {
+            SatOutcomeRaw::Sat(vec![true; circuit.num_vars()])
+        } else {
+            circuit.clauses.push(vec![query]);
+            solve_cnf_cdcl(circuit.num_vars(), &circuit.clauses, Some(deadline), max_conflicts)
+        }
     };
 
     let cnf_vars = circuit.num_vars();
     let cnf_clauses = circuit.clauses.len();
 
     match outcome {
-        SatOutcomeRaw::Timeout { conflicts } => Ok(json!({
-            "status": "UNKNOWN",
-            "valid": Value::Null,
-            "satisfiable": Value::Null,
-            "reason": "timeout",
-            "solver": "CDCL+DAG-AIG",
-            "bit_width": width,
-            "timeout_ms": timeout_ms,
-            "conflicts": conflicts,
-            "cnf_vars": cnf_vars,
-            "cnf_clauses": cnf_clauses,
-        })),
+        SatOutcomeRaw::Unknown { reason, conflicts } => {
+            let reason_str = match reason {
+                SatStopReason::Timeout => "timeout",
+                SatStopReason::ConflictLimit => "conflict_limit",
+            };
+            Ok(json!({
+                "status": "UNKNOWN",
+                "valid": Value::Null,
+                "satisfiable": Value::Null,
+                "reason": reason_str,
+                "solver": "CDCL+DAG-AIG",
+                "bit_width": width,
+                "timeout_ms": timeout_ms,
+                "max_conflicts": max_conflicts,
+                "conflicts": conflicts,
+                "cnf_vars": cnf_vars,
+                "cnf_clauses": cnf_clauses,
+            }))
+        }
         SatOutcomeRaw::Unsat if prove => Ok(json!({
             "status": "PROVED",
             "valid": true,

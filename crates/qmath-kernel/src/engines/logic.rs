@@ -320,12 +320,19 @@ impl TseitinBuilder {
     }
 }
 
+/// Reason why the CDCL SAT solver stopped without deciding SAT/UNSAT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SatStopReason {
+    Timeout,
+    ConflictLimit,
+}
+
 /// Raw outcome of the Pure-Rust CDCL SAT solver.
 #[derive(Debug, Clone)]
 pub enum SatOutcomeRaw {
     Sat(Vec<bool>),
     Unsat,
-    Timeout { conflicts: u64 },
+    Unknown { reason: SatStopReason, conflicts: u64 },
 }
 
 /// Indexed binary max-heap ordered by VSIDS variable activity.
@@ -413,9 +420,15 @@ impl VarHeap {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Watch {
+    cid: usize,
+    blocker: u32,
+}
+
 struct CdclSolver {
     clauses: Vec<Vec<u32>>,
-    watches: Vec<Vec<usize>>,
+    watches: Vec<Vec<Watch>>,
     assign: Vec<i8>,       // 0 unassigned, 1 true, -1 false
     saved_phase: Vec<i8>,  // 1 true, -1 false
     level: Vec<u32>,
@@ -459,6 +472,9 @@ fn luby(i: u32) -> u64 {
 
 impl CdclSolver {
     fn new(num_vars: usize) -> Self {
+        let activity: Vec<f64> = (0..num_vars)
+            .map(|v| ((num_vars - v) as f64) * 1e-6)
+            .collect();
         Self {
             clauses: Vec::new(),
             watches: vec![Vec::new(); num_vars * 2],
@@ -470,7 +486,7 @@ impl CdclSolver {
             trail_lim: Vec::new(),
             qhead: 0,
             seen: vec![false; num_vars],
-            activity: vec![0.0; num_vars],
+            activity,
             var_inc: 1.0,
             heap: VarHeap::new(num_vars),
         }
@@ -529,8 +545,10 @@ impl CdclSolver {
             1 => self.enqueue(cl[0], usize::MAX),
             _ => {
                 let cid = self.clauses.len();
-                self.watches[cl[0] as usize].push(cid);
-                self.watches[cl[1] as usize].push(cid);
+                let l0 = cl[0];
+                let l1 = cl[1];
+                self.watches[l0 as usize].push(Watch { cid, blocker: l1 });
+                self.watches[l1 as usize].push(Watch { cid, blocker: l0 });
                 self.clauses.push(cl);
                 true
             }
@@ -548,13 +566,21 @@ impl CdclSolver {
             let mut conflict = None;
 
             while i < ws.len() {
-                let cid = ws[i];
+                let w = ws[i];
+                if self.lit_val(w.blocker) == 1 {
+                    ws[j] = w;
+                    j += 1;
+                    i += 1;
+                    continue;
+                }
+                let cid = w.cid;
                 if self.clauses[cid][0] == false_lit {
                     self.clauses[cid].swap(0, 1);
                 }
                 let first = self.clauses[cid][0];
+                let new_w = Watch { cid, blocker: first };
                 if self.lit_val(first) == 1 {
-                    ws[j] = cid;
+                    ws[j] = new_w;
                     j += 1;
                     i += 1;
                     continue;
@@ -565,7 +591,7 @@ impl CdclSolver {
                     let l = self.clauses[cid][k];
                     if self.lit_val(l) != -1 {
                         self.clauses[cid].swap(1, k);
-                        self.watches[l as usize].push(cid);
+                        self.watches[l as usize].push(Watch { cid, blocker: first });
                         found = true;
                         break;
                     }
@@ -574,7 +600,7 @@ impl CdclSolver {
                     i += 1;
                     continue;
                 }
-                ws[j] = cid;
+                ws[j] = new_w;
                 j += 1;
                 i += 1;
                 if self.lit_val(first) == -1 {
@@ -659,6 +685,28 @@ impl CdclSolver {
         }
         learnt[0] = lit_neg(p);
 
+        // Local 1-UIP clause minimization: drop any literal whose reason is subsumed by `learnt` or level 0
+        if learnt.len() > 2 {
+            let mut write = 1usize;
+            for read in 1..learnt.len() {
+                let q = learnt[read];
+                let r_cid = self.reason[(q >> 1) as usize];
+                let redundant = if r_cid == usize::MAX {
+                    false
+                } else {
+                    self.clauses[r_cid][1..].iter().all(|&r| {
+                        let rv = (r >> 1) as usize;
+                        self.level[rv] == 0 || self.seen[rv]
+                    })
+                };
+                if !redundant {
+                    learnt[write] = q;
+                    write += 1;
+                }
+            }
+            learnt.truncate(write);
+        }
+
         for v in touched {
             self.seen[v] = false;
         }
@@ -714,10 +762,17 @@ impl CdclSolver {
                 if self.decision_level() == 0 {
                     return SatOutcomeRaw::Unsat;
                 }
-                if conflicts >= max_conflicts
-                    || (conflicts & 63 == 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d))
-                {
-                    return SatOutcomeRaw::Timeout { conflicts };
+                if conflicts >= max_conflicts {
+                    return SatOutcomeRaw::Unknown {
+                        reason: SatStopReason::ConflictLimit,
+                        conflicts,
+                    };
+                }
+                if conflicts & 63 == 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                    return SatOutcomeRaw::Unknown {
+                        reason: SatStopReason::Timeout,
+                        conflicts,
+                    };
                 }
                 let (learnt, bt_level) = self.analyze(cid);
                 self.backtrack(bt_level);
@@ -728,8 +783,8 @@ impl CdclSolver {
                     let new_cid = self.clauses.len();
                     let l0 = learnt[0];
                     let l1 = learnt[1];
-                    self.watches[l0 as usize].push(new_cid);
-                    self.watches[l1 as usize].push(new_cid);
+                    self.watches[l0 as usize].push(Watch { cid: new_cid, blocker: l1 });
+                    self.watches[l1 as usize].push(Watch { cid: new_cid, blocker: l0 });
                     self.clauses.push(learnt);
                     let ok = self.enqueue(l0, new_cid);
                     debug_assert!(ok);
@@ -802,9 +857,13 @@ pub fn sat_solve_checked(expr: &BoolExpr) -> MathResult<Option<BTreeMap<String, 
             Ok(Some(model))
         }
         SatOutcomeRaw::Unsat => Ok(None),
-        SatOutcomeRaw::Timeout { conflicts } => Err(MathError::Safety(format!(
-            "SAT solver timed out after {conflicts} conflicts."
-        ))),
+        SatOutcomeRaw::Unknown { reason, conflicts } => {
+            let msg = match reason {
+                SatStopReason::Timeout => format!("SAT solver timed out after {conflicts} conflicts."),
+                SatStopReason::ConflictLimit => format!("SAT solver hit conflict limit ({conflicts} conflicts)."),
+            };
+            Err(MathError::Safety(msg))
+        }
     }
 }
 
@@ -822,7 +881,7 @@ pub fn sat_solve(expr: &BoolExpr) -> Option<BTreeMap<String, bool>> {
             }
             Some(model)
         }
-        SatOutcomeRaw::Unsat | SatOutcomeRaw::Timeout { .. } => None,
+        SatOutcomeRaw::Unsat | SatOutcomeRaw::Unknown { .. } => None,
     }
 }
 

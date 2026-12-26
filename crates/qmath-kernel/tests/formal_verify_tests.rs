@@ -347,14 +347,14 @@ fn test_smt_bv_dag_cdcl_scaling_and_timeout_guard() {
         println!("BV_BENCH x+y==y+x w={width}: {elapsed_ms:.3} ms (vars={}, clauses={})", res["cnf_vars"], res["cnf_clauses"]);
     }
 
-    // 2. Non-syntactic identities at 16-bit and 32-bit
+    // 2. Non-syntactic identities at 16-bit, 32-bit, and 64-bit
     let identities = [
         "(x & y) + (x | y) == x + y",
         "(x + y) + z == x + (y + z)",
         "(x ^ y) + ((x & y) << 1) == x + y",
         "x - y == x + (~y) + 1",
     ];
-    for width in [16u64, 32] {
+    for width in [16u64, 32, 64] {
         for thm in identities {
             let t0 = Instant::now();
             let r = k.dispatch("formal_verify", &json!({
@@ -366,6 +366,9 @@ fn test_smt_bv_dag_cdcl_scaling_and_timeout_guard() {
             assert!(r.ok, "width={width} thm={thm} err: {:?}", r.error);
             let res = r.result.unwrap();
             assert_eq!(res["status"], "PROVED", "width={width} thm={thm}: {res}");
+            if width == 64 && thm == "(x + y) + z == x + (y + z)" {
+                assert!(elapsed_ms < 5.0, "64-bit associativity took too long: {elapsed_ms:.3} ms");
+            }
             println!("BV_BENCH {thm} w={width}: {elapsed_ms:.3} ms (vars={}, clauses={})", res["cnf_vars"], res["cnf_clauses"]);
         }
     }
@@ -386,15 +389,16 @@ fn test_smt_bv_dag_cdcl_scaling_and_timeout_guard() {
         assert!((x.wrapping_add(y) & mask) < x, "invalid {width}-bit overflow cex: x={x}, y={y}");
     }
 
-    // 4. Conflict budget guard: must return UNKNOWN soundly, NEVER falsely PROVED
+    // 4. Conflict budget guard: must return UNKNOWN with reason = "conflict_limit" soundly
     let u = k.dispatch("formal_verify", &json!({
         "operation": "smt_bv",
         "bit_width": 32,
-        "theorem": "(x + y) + z == x + (y + z)",
+        "theorem": "(x & y) + (x | y) == x + y",
         "max_conflicts": 1
     }));
     assert!(u.ok, "err: {:?}", u.error);
     let u_res = u.result.unwrap();
     assert_eq!(u_res["status"], "UNKNOWN", "expected UNKNOWN on max_conflicts=1, got {u_res}");
+    assert_eq!(u_res["reason"], "conflict_limit", "expected conflict_limit reason, got {u_res}");
     assert!(u_res["valid"].is_null());
 }

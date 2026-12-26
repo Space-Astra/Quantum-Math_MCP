@@ -689,7 +689,8 @@ impl ProofState {
                     .replace(" → ", " -> ");
                 let res = crate::formal::smt_bv::run_smt_bv(&json!({ "bit_width": width, "theorem": goal_s, "prove": true }))?;
                 if res["status"].as_str() == Some("UNKNOWN") {
-                    Err(MathError::Safety("Tactic 'bv_decide' timed out without deciding goal.".into()))
+                    let reason = res["reason"].as_str().unwrap_or("unknown");
+                    Err(MathError::Safety(format!("Tactic 'bv_decide' stopped ({reason}) without deciding goal.")))
                 } else if res["valid"].as_bool().unwrap_or(false) {
                     Ok(Some(format!("bv_decide (width={width}): proved by exact DAG+CDCL SAT")))
                 } else {
