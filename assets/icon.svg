@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#172347"/>
+      <stop offset="60%" stop-color="#0D1429"/>
+      <stop offset="100%" stop-color="#070B16"/>
+    </radialGradient>
+    <linearGradient id="cyanViolet" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="52%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#A855F7"/>
+    </linearGradient>
+    <linearGradient id="rustAccent" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F97316"/>
+      <stop offset="50%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#FDE047"/>
+    </linearGradient>
+    <linearGradient id="crystalFace1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="crystalFace2" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#A855F7" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0.10"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Rounded Squircle Background -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)" stroke="#1E2D5A" stroke-width="4"/>
+
+  <!-- Subtle Outer Quantum Horizon Ring -->
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#38BDF8" stroke-opacity="0.14" stroke-width="2" stroke-dasharray="6 10"/>
+
+  <!-- Tilted Quantum Orbital Ellipses -->
+  <g fill="none" stroke-width="5.5" filter="url(#glow)">
+    <ellipse cx="256" cy="256" rx="168" ry="64" transform="rotate(-32 256 256)" stroke="url(#cyanViolet)" stroke-opacity="0.92"/>
+    <ellipse cx="256" cy="256" rx="168" ry="64" transform="rotate(32 256 256)" stroke="url(#cyanViolet)" stroke-opacity="0.72"/>
+    <ellipse cx="256" cy="256" rx="168" ry="52" transform="rotate(90 256 256)" stroke="url(#rustAccent)" stroke-opacity="0.62" stroke-width="3.5"/>
+  </g>
+
+  <!-- Central Wolfram-Inspired Polyhedral Crystal (Hexagonal Proof Diamond) -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <!-- Outer hexagon facets -->
+    <polygon points="256,118 375,187 375,325 256,394 137,325 137,187" fill="url(#crystalFace1)" stroke="url(#cyanViolet)" stroke-width="5"/>
+    <!-- Inner star / formal proof lattice -->
+    <polygon points="256,118 375,325 137,325" fill="url(#crystalFace2)" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="2.5"/>
+    <polygon points="256,394 375,187 137,187" fill="none" stroke="#C084FC" stroke-opacity="0.55" stroke-width="2.5"/>
+    <!-- Central Bloch Vector / Formal QED Diamond -->
+    <polygon points="256,176 318,256 256,336 194,256" fill="#0F172A" fill-opacity="0.72" stroke="url(#rustAccent)" stroke-width="4.5" filter="url(#glow)"/>
+    <!-- Glowing Qubit / Proof Core -->
+    <circle cx="256" cy="256" r="22" fill="url(#rustAccent)" filter="url(#glow)"/>
+    <circle cx="256" cy="256" r="10" fill="#FFFBEB"/>
+  </g>
+
+  <!-- Orbital Quantum Nodes -->
+  <circle cx="394" cy="170" r="10" fill="#22D3EE" filter="url(#glow)"/>
+  <circle cx="118" cy="342" r="10" fill="#A855F7" filter="url(#glow)"/>
+  <circle cx="256" cy="88" r="8" fill="#FB923C" filter="url(#glow)"/>
+</svg>

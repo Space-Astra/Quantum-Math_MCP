@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" alt="QuantumMath-MCP Icon" width="140" />
+</p>
+
 # QuantumMath-MCP — Pure-Rust Wolfram-Inspired Local Math Kernel & MCP Server
 
 一套**纯 Rust 语言内核**驱动的高性能本地数学计算 MCP（Model Context Protocol）服务器，深度模仿 **Wolfram|Alpha / Mathematica / Wolfram Language** 的交互体验，专为 AI Agent 设计，提供零依赖、毫秒级启动、精确符号计算、任意精度算术、数值算法、形式逻辑验证、量子力学/量子计算及原生可视化绘图能力。
