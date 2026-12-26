@@ -1,0 +1,579 @@
+//! Complete MCP Tool Definitions (20 high-cohesion Wolfram-inspired tools) with JSON Schemas.
+
+use serde_json::{Value, json};
+
+pub fn list_tools_json() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "wolfram_eval",
+            "description": "Flagship Wolfram Language & Wolfram|Alpha-style universal math evaluator powered by the Rust kernel. Accepts Wolfram Language syntax (e.g. `Integrate[Sin[x]^2, {x, 0, Pi}]`, `Solve[x^2 - 5x + 6 == 0, x]`, `D[Exp[x]*Sin[x], x]`, `N[Pi, 100]`, `Eigenvalues[{{1,2},{3,4}}]`, `FactorInteger[2026]`, `PrimeQ[997]`, `Series[Exp[x], {x, 0, 6}]`, `Limit[Sin[x]/x, x -> 0]`, `Sum[1/k^2, {k, 1, Infinity}]`), LaTeX (`\\frac{x^2-1}{x-1}`), or standard math (`2x^2 + 3x - 5`). Supports stateful session assignments (`a = 5`, `f[x_] := x^2 + 1`), output references (`%`, `%1`), and returns Wolfram|Alpha-style structured Pods (Exact, Decimal, LaTeX, Wolfram, Roots, Derivative, Integral, Factorizations).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "expression": { "type": "string", "description": "Wolfram Language, LaTeX, or standard math expression/command." },
+                    "session": { "type": "string", "description": "Optional notebook session name (default: 'default')." },
+                    "include_pods": { "type": "boolean", "description": "Attach Wolfram|Alpha-style contextual analysis Pods (default: true)." },
+                    "digits": { "type": "integer", "description": "Decimal digits for numeric approximations (default: 30, max: 2000)." }
+                },
+                "required": ["expression"]
+            }
+        }),
+        json!({
+            "name": "session_manage",
+            "description": "Manage Mathematica-style stateful Notebook/Kernel sessions (define persistent symbolic variables, custom functions f(x), symbol assumptions, inspect state, view In[k]/Out[k] history, clear session, list sessions, or export Markdown notebook).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["define_var", "define_func", "set_assumptions", "inspect", "history", "clear", "delete_var", "list_sessions", "export_notebook"]
+                    },
+                    "session": { "type": "string", "description": "Session name (default: 'default')." },
+                    "name": { "type": "string", "description": "Variable or function name." },
+                    "value": { "type": "string", "description": "Expression value for define_var." },
+                    "params": { "type": "array", "items": { "type": "string" }, "description": "Parameter names for define_func." },
+                    "body": { "type": "string", "description": "Function body expression for define_func." },
+                    "symbol": { "type": "string", "description": "Symbol name for set_assumptions." },
+                    "assumptions": { "type": "object", "description": "Boolean assumption flags e.g. {\"real\": true, \"positive\": true}." },
+                    "limit": { "type": "integer", "description": "Max history entries to return (default: 20)." }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "algebra_transform",
+            "description": "Symbolic algebra manipulation in exact Q[x]/CAS arithmetic: simplify, step-by-step simplify, expand, trig_expand, factor over Q, cancel rational factors, together, partial fractions (apart), collect, complete_square, substitute, polynomial division, and polynomial GCD.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["simplify", "step_by_step_simplify", "expand", "trig_expand", "factor", "cancel", "together", "apart", "collect", "complete_square", "substitute", "polynomial_div", "polynomial_gcd"]
+                    },
+                    "expression": { "type": "string", "description": "Mathematical expression (standard or LaTeX)." },
+                    "variable": { "type": "string", "description": "Target variable (auto-detected for univariate)." },
+                    "divisor": { "type": "string", "description": "Divisor polynomial for polynomial_div." },
+                    "other": { "type": "string", "description": "Second polynomial for polynomial_gcd." },
+                    "substitutions": { "type": "object", "description": "Map of variable -> replacement expression for substitute." },
+                    "session": { "type": "string" }
+                },
+                "required": ["operation", "expression"]
+            }
+        }),
+        json!({
+            "name": "equation_solve",
+            "description": "Solve algebraic/transcendental equations (with step-by-step derivations), linear & nonlinear systems, numerical multi-root interval scanning (nsolve), univariate rational/polynomial inequalities (interval notation), linear Diophantine equations (ax + by = c over Z), and modular congruences (ax ≡ b mod m).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["solve", "step_by_step_solve", "solve_system", "nsolve", "inequality", "diophantine", "modular_solve"]
+                    },
+                    "equation": { "type": "string", "description": "Equation (e.g. 'x^2 - 5x + 6 = 0') or inequality ('x^2 - 4 < 0')." },
+                    "equations": { "type": "array", "items": { "type": "string" }, "description": "Equations list for solve_system." },
+                    "variable": { "type": "string", "description": "Unknown variable." },
+                    "variables": { "type": "array", "items": { "type": "string" }, "description": "Unknown variables for solve_system." },
+                    "initial_guess": { "type": "array", "items": { "type": "number" }, "description": "Optional starting point for nonlinear solve_system." },
+                    "lower": { "type": "number", "description": "Lower scan bound for nsolve (default: -100)." },
+                    "upper": { "type": "number", "description": "Upper scan bound for nsolve (default: 100)." },
+                    "a": { "type": ["integer", "string"] },
+                    "b": { "type": ["integer", "string"] },
+                    "c": { "type": ["integer", "string"] },
+                    "modulus": { "type": ["integer", "string"] },
+                    "session": { "type": "string" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "calculus_diff",
+            "description": "Symbolic differentiation & vector calculus: 1st/n-th derivatives (with step-by-step differentiation rules!), implicit differentiation, gradient, Jacobian, Hessian, divergence, 3D curl, Laplacian, and critical point extrema classification.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["derivative", "implicit_diff", "gradient", "jacobian", "hessian", "divergence", "curl", "laplacian", "critical_points"]
+                    },
+                    "expression": { "type": "string", "description": "Scalar expression or implicit equation." },
+                    "expressions": { "type": "array", "items": { "type": "string" }, "description": "Vector field or function list for jacobian/divergence/curl." },
+                    "variable": { "type": "string" },
+                    "variables": { "type": "array", "items": { "type": "string" } },
+                    "x_var": { "type": "string" },
+                    "y_var": { "type": "string" },
+                    "order": { "type": "integer", "description": "Derivative order (default: 1, max: 20)." },
+                    "evaluate_at": { "type": "number", "description": "Optional numeric point to evaluate the derivative." },
+                    "show_steps": { "type": "boolean", "description": "Include differentiation rule breakdown (default: true)." },
+                    "session": { "type": "string" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "calculus_integrate",
+            "description": "Symbolic & high-precision numerical integration: indefinite antiderivatives, exact definite & improper integrals (including Gaussian, Gamma, Dirichlet), adaptive 15-point Gauss-Kronrod 1D quadrature, 2D iterated quadrature, and multi-dimensional Monte Carlo integration.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["indefinite", "definite", "improper", "numeric", "multiple_2d", "monte_carlo"]
+                    },
+                    "expression": { "type": "string" },
+                    "variable": { "type": "string" },
+                    "lower": { "type": ["string", "number"], "description": "Lower limit (supports '-oo', '0', '-pi/2')." },
+                    "upper": { "type": ["string", "number"], "description": "Upper limit (supports 'oo', 'pi', '1')." },
+                    "tolerance": { "type": "number" },
+                    "x_var": { "type": "string" },
+                    "y_var": { "type": "string" },
+                    "x_lower": { "type": "number" },
+                    "x_upper": { "type": "number" },
+                    "y_lower": { "type": "number" },
+                    "y_upper": { "type": "number" },
+                    "bounds": { "type": "array", "description": "List of [var, lo, hi] for monte_carlo." },
+                    "samples": { "type": "integer" },
+                    "seed": { "type": "integer" },
+                    "session": { "type": "string" }
+                },
+                "required": ["operation", "expression"]
+            }
+        }),
+        json!({
+            "name": "calculus_limits_series",
+            "description": "Symbolic limits (two-sided, one-sided +/-, at +/-oo with L'Hopital & asymptotics), exact Taylor/Maclaurin series expansions, finite/infinite symbolic summations (Faulhaber, geometric, p-series, exp), and exact products.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["limit", "taylor_series", "summation", "product"]
+                    },
+                    "expression": { "type": "string" },
+                    "variable": { "type": "string" },
+                    "point": { "type": ["string", "number"], "description": "Limit point or series expansion center (supports 'oo', '-oo', '0')." },
+                    "direction": { "type": "string", "enum": ["both", "+", "-"], "description": "Limit approach direction." },
+                    "order": { "type": "integer", "description": "Taylor series order (default: 6, max: 40)." },
+                    "lower": { "type": ["string", "number"] },
+                    "upper": { "type": ["string", "number"] },
+                    "session": { "type": "string" }
+                },
+                "required": ["operation", "expression"]
+            }
+        }),
+        json!({
+            "name": "diff_equations",
+            "description": "Ordinary differential equations (symbolic 1st-order linear with integrating factor, symbolic 2nd-order constant-coefficient with initial conditions, adaptive Dormand-Prince RK45 numerical IVP solver for coupled systems), symbolic/numeric Laplace transforms, and Fast Fourier Transform (FFT/IFFT).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["ode_first_order_linear", "ode_second_order_const", "ode_numeric", "laplace_transform", "fft", "ifft"]
+                    },
+                    "p_expr": { "type": "string", "description": "P(x) in y' + P(x)y = Q(x)." },
+                    "q_expr": { "type": "string", "description": "Q(x) in y' + P(x)y = Q(x)." },
+                    "a": { "type": ["string", "number"], "description": "Coefficient a in a*y'' + b*y' + c*y = forcing." },
+                    "b": { "type": ["string", "number"] },
+                    "c": { "type": ["string", "number"] },
+                    "forcing": { "type": "string" },
+                    "x0": { "type": ["string", "number"] },
+                    "y0": { "type": ["string", "number", "array"], "description": "Initial value y(x0) or initial state vector for ode_numeric." },
+                    "dy0": { "type": ["string", "number"], "description": "Initial derivative y'(x0) for 2nd-order ODE." },
+                    "rhs": { "type": "array", "items": { "type": "string" }, "description": "System RHS expressions [dy0/dt, dy1/dt, ...] for ode_numeric." },
+                    "state_vars": { "type": "array", "items": { "type": "string" } },
+                    "t_var": { "type": "string" },
+                    "s_var": { "type": "string" },
+                    "t0": { "type": "number" },
+                    "tf": { "type": "number" },
+                    "tolerance": { "type": "number" },
+                    "max_points": { "type": "integer" },
+                    "expression": { "type": "string" },
+                    "s_numeric": { "type": "number", "description": "If set, evaluates Laplace transform numerically at real s." },
+                    "signal": { "type": "array", "items": { "type": "number" }, "description": "Real time-domain signal samples for FFT/IFFT." },
+                    "sample_rate": { "type": "number" },
+                    "variable": { "type": "string" },
+                    "session": { "type": "string" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "linear_algebra",
+            "description": "Dual Exact-BigRational and High-Speed nalgebra Linear Algebra engine: exact determinant, trace, rank, RREF (with step-by-step row operations!), inverse, pseudoinverse, nullspace, columnspace, Ax=b & least squares, eigenvalues/eigenvectors, exact Faddeev-LeVerrier characteristic polynomial, SVD, QR, LU, Cholesky, Padé matrix exponential, matrix power, multiplication, Kronecker product, Gram-Schmidt, transpose, norms & properties.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["det", "trace", "rank", "rref", "inverse", "pseudoinverse", "nullspace", "columnspace", "solve_linear", "eigen", "charpoly", "svd", "qr", "lu", "cholesky", "matrix_exp", "matrix_power", "multiply", "kronecker", "gram_schmidt", "transpose", "properties"]
+                    },
+                    "matrix": { "type": "array", "description": "2D array of numbers or exact fraction strings (e.g. [[1, \"1/2\"], [3, 4]])." },
+                    "matrix_b": { "type": "array", "description": "Second matrix for multiply or kronecker." },
+                    "vector": { "type": "array", "description": "RHS vector b for solve_linear." },
+                    "power": { "type": "integer", "description": "Integer exponent for matrix_power." },
+                    "variable": { "type": "string", "description": "Symbol for charpoly (default: 'lambda')." }
+                },
+                "required": ["operation", "matrix"]
+            }
+        }),
+        json!({
+            "name": "precision_special",
+            "description": "Arbitrary-precision decimal arithmetic (up to 2,000 digits via Pure-Rust dashu, including Chudnovsky Pi), mathematical constants, closed-form constant identification from decimals (identify), continued fractions & convergents, special functions (Gamma, Beta, Zeta, Zeta zeros, PolyLog, Erf, Bessel J/I, Legendre/Hermite/Laguerre/Chebyshev, Elliptic K/E, Airy Ai, LambertW, Hypergeometric 2F1), and complex Cauchy residue computation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["evaluate", "constant", "identify", "continued_fraction", "special_func", "complex_residue"]
+                    },
+                    "expression": { "type": "string" },
+                    "digits": { "type": "integer", "description": "Decimal precision digits (default: 50, max: 2000)." },
+                    "name": { "type": "string", "description": "Constant or special function name." },
+                    "value": { "type": "number", "description": "Decimal value for identify or continued_fraction." },
+                    "tolerance": { "type": "number" },
+                    "max_terms": { "type": "integer" },
+                    "args": { "type": "array", "items": { "type": "number" }, "description": "Numeric arguments for special_func." },
+                    "variable": { "type": "string" },
+                    "z0_re": { "type": "number" },
+                    "z0_im": { "type": "number" },
+                    "radius": { "type": "number" },
+                    "session": { "type": "string" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "number_theory",
+            "description": "Arbitrary-precision BigInt Number Theory & Combinatorics: strong Miller-Rabin primality, Pollard's rho integer factorization, divisors, Euler totient phi(n), Mobius mu(n), prime sieve/pi(n)/nth_prime/next_prime, Extended GCD/LCM, Chinese Remainder Theorem, mod_pow, mod_inv, Jacobi symbol, Baby-Step Giant-Step discrete log, and exact combinatorics (factorial, binomial, permutations, derangements, Fibonacci, Lucas, Catalan, Bell, Stirling S2, integer partitions p(n)).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["is_prime", "factor_int", "divisors", "totient", "mobius", "next_prime", "prime_range", "prime_pi", "nth_prime", "gcd_lcm", "extended_gcd", "crt", "mod_pow", "mod_inv", "jacobi", "discrete_log", "combinatorics"]
+                    },
+                    "n": { "type": ["integer", "string"] },
+                    "k": { "type": "integer" },
+                    "a": { "type": ["integer", "string"] },
+                    "b": { "type": ["integer", "string"] },
+                    "exp": { "type": ["integer", "string"] },
+                    "modulus": { "type": ["integer", "string"] },
+                    "base": { "type": "integer" },
+                    "target": { "type": "integer" },
+                    "start": { "type": "integer" },
+                    "end": { "type": "integer" },
+                    "remainders": { "type": "array" },
+                    "moduli": { "type": "array" },
+                    "kind": { "type": "string", "description": "For combinatorics: factorial, binomial, permutations, derangements, fibonacci, lucas, catalan, bell, stirling2, partitions." }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "discrete_graph",
+            "description": "Graph Theory & Network Analysis (directed/undirected weighted graphs via petgraph): structural analysis (components, SCC, bipartite, DAG, Eulerian, density), Bellman-Ford/Dijkstra shortest paths, Kruskal MST, Edmonds-Karp Max-Flow & Min-Cut, topological sort, Welsh-Powell coloring, PageRank & degree centrality, and Adjacency/Laplacian spectral eigenvalues (Fiedler algebraic connectivity).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["analyze", "shortest_path", "mst", "max_flow", "min_cut", "topological_sort", "coloring", "centrality", "pagerank", "spectral"]
+                    },
+                    "directed": { "type": "boolean", "description": "Whether edges are directed (default: false)." },
+                    "nodes": { "type": "array", "description": "Optional explicit list of node labels." },
+                    "edges": { "type": "array", "description": "List of [u, v] or [u, v, weight] or {from, to, weight}." },
+                    "source": { "type": ["string", "integer"] },
+                    "target": { "type": ["string", "integer"] }
+                },
+                "required": ["operation", "edges"]
+            }
+        }),
+        json!({
+            "name": "probability_stats",
+            "description": "Statistics, Probability Distributions, Regression, Hypothesis Testing, Bayesian Conjugate Updates & Markov Chains: descriptive stats, 15 continuous/discrete distributions (PDF/PMF/CDF/SF/Quantile/Moments/Entropy), Pearson/Spearman/Kendall correlation, polynomial OLS regression, hypothesis tests (1-sample/Welch/paired t-test, 1-way ANOVA, Chi2 goodness/contingency, Mann-Whitney U), Bayesian updates (Beta-Binomial, Normal-Normal, Gamma-Poisson), and Markov chain stationary distribution.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["descriptive", "distribution", "correlation", "regression", "hypothesis_test", "bayesian_update", "markov_chain"]
+                    },
+                    "data": { "type": "array", "items": { "type": "number" } },
+                    "data_b": { "type": "array", "items": { "type": "number" } },
+                    "x": { "type": ["array", "number"] },
+                    "y": { "type": "array", "items": { "type": "number" } },
+                    "q": { "type": "number", "description": "Probability level for quantile/inverse CDF." },
+                    "distribution": { "type": "string" },
+                    "dist_params": { "type": "object" },
+                    "degree": { "type": "integer", "description": "Polynomial regression degree (default: 1)." },
+                    "test": { "type": "string", "description": "t_1samp, t_2samp_welch, t_paired, anova_1way, chi2_gof, chi2_contingency, mann_whitney." },
+                    "popmean": { "type": "number" },
+                    "groups": { "type": "array" },
+                    "observed": { "type": "array", "items": { "type": "number" } },
+                    "expected": { "type": "array", "items": { "type": "number" } },
+                    "table": { "type": "array" },
+                    "model": { "type": "string", "description": "beta_binomial, normal_normal, gamma_poisson." },
+                    "prior_alpha": { "type": "number" },
+                    "prior_beta": { "type": "number" },
+                    "prior_mean": { "type": "number" },
+                    "prior_var": { "type": "number" },
+                    "obs_var": { "type": "number" },
+                    "successes": { "type": "number" },
+                    "trials": { "type": "number" },
+                    "transition_matrix": { "type": "array" },
+                    "steps": { "type": "integer" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "optimization_numeric",
+            "description": "Operations Research & Numerical Optimization: Two-Phase Simplex Linear Programming (LP), Branch-and-Bound Mixed-Integer Linear Programming (MILP), Nelder-Mead nonlinear minimization/maximization (with optional inequality constraints), parametric nonlinear curve fitting, Natural Cubic Spline & Lagrange interpolation, and Brent/multi-root finding.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["linear_program", "milp", "nonlinear_minimize", "maximize", "curve_fit", "interpolate", "root_numeric"]
+                    },
+                    "c": { "type": "array", "items": { "type": "number" }, "description": "Objective vector for LP/MILP." },
+                    "a_ub": { "type": "array", "description": "Inequality matrix A_ub x <= b_ub." },
+                    "b_ub": { "type": "array", "items": { "type": "number" } },
+                    "a_eq": { "type": "array", "description": "Equality matrix A_eq x = b_eq." },
+                    "b_eq": { "type": "array", "items": { "type": "number" } },
+                    "integer_vars": { "type": "array", "items": { "type": "integer" }, "description": "0-based indices of integer variables for MILP." },
+                    "maximize": { "type": "boolean" },
+                    "expression": { "type": "string" },
+                    "variables": { "type": "array", "items": { "type": "string" } },
+                    "variable": { "type": "string" },
+                    "initial_guess": { "type": "array", "items": { "type": "number" } },
+                    "constraints_le": { "type": "array", "items": { "type": "string" }, "description": "Inequality expressions g(x) <= 0." },
+                    "model": { "type": "string" },
+                    "parameters": { "type": "array", "items": { "type": "string" } },
+                    "x": { "type": "array", "items": { "type": "number" } },
+                    "y": { "type": "array", "items": { "type": "number" } },
+                    "query_x": { "type": "array", "items": { "type": "number" } },
+                    "method": { "type": "string", "enum": ["cubic_spline", "lagrange"] },
+                    "lower": { "type": "number" },
+                    "upper": { "type": "number" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "logic_theorem_prover",
+            "description": "Formal Propositional Logic, DPLL SAT Solver, Truth Tables, Quine-McCluskey Boolean Minimization, Logical Entailment Prover, AND Multi-Layered Mathematical Identity & Step-by-Step Algebraic Derivation Verifier (ideal for AI self-verification of derivations!).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["sat", "boolean_analyze", "truth_table", "prove_entailment", "boolean_equivalent", "verify_identity", "verify_steps"]
+                    },
+                    "expression": { "type": "string", "description": "Boolean formula e.g. '(A -> B) & (B -> C) -> (A -> C)'." },
+                    "premises": { "type": "array", "items": { "type": "string" } },
+                    "conclusion": { "type": "string" },
+                    "lhs": { "type": "string" },
+                    "rhs": { "type": "string" },
+                    "steps": { "type": "array", "items": { "type": "string" }, "description": "Ordered algebraic derivation steps to validate transition-by-transition." }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "quantum_math",
+            "description": "Quantum Mechanics & Quantum Computing Engine: multi-qubit statevector & circuit simulator (I,X,Y,Z,H,S,T,Rx,Ry,Rz,U3,CNOT,CZ,CY,SWAP,Toffoli), Dirac ket & Bloch vector, density matrix, partial trace, von Neumann entanglement entropy, 2-qubit Wootters concurrence, Schmidt decomposition, commutator/anticommutator, expectation & Heisenberg-Robertson uncertainty verification, unitary evolution e^(-iHt)|psi>, fidelity & trace distance, Spin-s matrices, exact Clebsch-Gordan coefficients, and Hydrogen atom energy levels.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["state_info", "apply_circuit", "entanglement", "partial_trace", "operator_algebra", "fidelity", "spin_matrices", "clebsch_gordan", "hydrogen_level"]
+                    },
+                    "state": { "description": "Named ket ('|0>', '|+>', '|Phi+>', '|GHZ>', '|01>') or complex amplitude array." },
+                    "state_b": { "description": "Second quantum state for fidelity." },
+                    "initial_state": { "description": "Initial state for apply_circuit (default: |00...0>)." },
+                    "num_qubits": { "type": "integer", "description": "Number of qubits (1..14) for apply_circuit." },
+                    "gates": { "type": "array", "description": "Gate sequence e.g. [{\"gate\":\"H\",\"target\":0}, {\"gate\":\"CNOT\",\"control\":0,\"target\":1}]." },
+                    "keep_qubits": { "type": "array", "items": { "type": "integer" }, "description": "Subsystem qubits to retain in partial trace." },
+                    "sub_op": { "type": "string", "enum": ["commutator", "anticommutator", "expectation", "uncertainty", "time_evolution", "properties"] },
+                    "operator_a": { "type": "array", "description": "2D complex matrix (supports strings like 'i', '-i')." },
+                    "operator_b": { "type": "array" },
+                    "time": { "type": "number" },
+                    "hbar": { "type": "number" },
+                    "spin": { "type": "number", "description": "Half-integer spin s (e.g. 0.5, 1, 1.5)." },
+                    "j1": { "type": "number" }, "m1": { "type": "number" },
+                    "j2": { "type": "number" }, "m2": { "type": "number" },
+                    "J": { "type": "number" }, "M": { "type": "number" },
+                    "n": { "type": "integer" }, "Z": { "type": "number" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "geometry_coords",
+            "description": "2D/3D Analytic & Computational Geometry: complete triangle solver (SSS/SAS/ASA/AAS), polygon metrics (Shoelace area, perimeter, centroid, convexity, Graham-scan convex hull, point-in-polygon), conic section classifier, 2D/3D distances & line intersections, 3D axis-angle & quaternion rotations, and Cartesian/Polar/Cylindrical/Spherical coordinate conversions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["triangle_solve", "polygon_metrics", "conic_analysis", "coord_convert", "transform_3d", "distance_intersection"]
+                    },
+                    "a": { "type": "number" }, "b": { "type": "number" }, "c": { "type": "number" },
+                    "A": { "type": "number" }, "B": { "type": "number" }, "C": { "type": "number" },
+                    "D": { "type": "number" }, "E": { "type": "number" }, "F": { "type": "number" },
+                    "degrees": { "type": "boolean" },
+                    "points": { "type": "array" },
+                    "test_point": { "type": "array" },
+                    "from": { "type": "string", "enum": ["cartesian", "polar", "cylindrical", "spherical"] },
+                    "to": { "type": "string", "enum": ["cartesian", "polar", "cylindrical", "spherical"] },
+                    "coords": { "type": "array", "items": { "type": "number" } },
+                    "point": { "type": "array", "items": { "type": "number" } },
+                    "axis": { "type": "array", "items": { "type": "number" } },
+                    "angle_deg": { "type": "number" }, "angle_rad": { "type": "number" },
+                    "p1": { "type": "array" }, "p2": { "type": "array" },
+                    "q1": { "type": "array" }, "q2": { "type": "array" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "units_constants",
+            "description": "Physical Unit Conversion (100+ compound SI/imperial/astronomical/atomic units with prefixes like km/h, kg*m^2/s^2, eV, atm, degC, AU, ly, MiB), 7-dimension SI dimensional compatibility checker, and CODATA 2022 Physical & Astronomical Constants catalog.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["convert", "dimensional_check", "constant"]
+                    },
+                    "value": { "type": "number" },
+                    "from_unit": { "type": "string" },
+                    "to_unit": { "type": "string" },
+                    "unit_a": { "type": "string" },
+                    "unit_b": { "type": "string" },
+                    "name": { "type": "string", "description": "Constant symbol/keyword (e.g. 'c', 'hbar', 'G', 'planck', or 'all')." }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "math_plot",
+            "description": "Pure-Rust Publication-Quality Math Plotter returning both saved PNG/SVG file paths AND inline MCP PNG ImageContent: 2D multi-function plots, parametric 2D curves, polar plots, implicit zero-level contours, 2D vector fields, Complex Domain Coloring (Wolfram ComplexPlot!), 3D isometric surfaces, data histograms, and 3D Quantum Bloch Sphere visualization.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["plot_2d", "parametric_2d", "polar", "implicit_contour", "vector_field", "complex_domain", "surface_3d", "histogram", "bloch_sphere"]
+                    },
+                    "title": { "type": "string" },
+                    "expression": { "type": "string" },
+                    "expressions": { "type": "array", "items": { "type": "string" } },
+                    "x_expr": { "type": "string" }, "y_expr": { "type": "string" },
+                    "fx": { "type": "string" }, "fy": { "type": "string" },
+                    "variable": { "type": "string" },
+                    "x_min": { "type": "number" }, "x_max": { "type": "number" },
+                    "y_min": { "type": "number" }, "y_max": { "type": "number" },
+                    "t_min": { "type": "number" }, "t_max": { "type": "number" },
+                    "theta_max": { "type": "number" },
+                    "data": { "type": "array", "items": { "type": "number" } },
+                    "bins": { "type": "integer" },
+                    "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" },
+                    "width": { "type": "integer" }, "height": { "type": "integer" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "formula_convert",
+            "description": "Convert mathematical expressions between Standard Math, LaTeX, Wolfram Language, and executable code (Rust, Python/NumPy, C, Julia, MATLAB, JavaScript), inspect symbolic AST structure, or verify multi-step algebraic derivations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["convert_all", "expr_to_code", "parse_tree", "verify_steps"]
+                    },
+                    "expression": { "type": "string" },
+                    "language": { "type": "string", "enum": ["rust", "python", "c", "julia", "matlab", "js"] },
+                    "steps": { "type": "array", "items": { "type": "string" } },
+                    "session": { "type": "string" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "formal_verify",
+            "description": "Pure-Rust Formal Verification Suite with machine-checkable proof certificates and exact counterexamples: (1) `smt_solve` & `smt_prove`: Exact BigRational Dutertre-de Moura Simplex (QF_LRA) + Branch-and-Bound (QF_LIA) with Farkas conflict witness; (2) `smt_bv`: Fixed-width Bit-Vector bit-blasted SAT prover (QF_BV bitwise identities & overflow detection); (3) `prove_inequality`: Exact Sturm's Theorem univariate polynomial prover + Exact Rational LDL^T Sum-of-Squares (SOS) multivariate quadratic prover; (4) `prove_induction`: Formal mathematical induction for summation formulas, recurrences, and modular divisibility; (5) `verify_hoare`: Hoare Logic & Dijkstra Weakest Precondition (wp) program verifier with loop invariants & termination variants; (6) `model_check`: Finite-state Kripke CTL temporal logic model checker (AG/AF/EG/EF/AX/EX/AU/EU + shortest counterexample trace); (7) `check_proof`: Independent LCF-style Natural Deduction & Equational Proof Certificate Checker.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["smt_solve", "smt_prove", "smt_bv", "prove_inequality", "prove_induction", "verify_hoare", "model_check", "check_proof"]
+                    },
+                    "constraints": { "type": "array", "items": { "type": "string" }, "description": "Linear arithmetic formulas for smt_solve." },
+                    "assumptions": { "type": "array", "items": { "type": "string" }, "description": "Premises for smt_prove." },
+                    "theorem": { "type": "string", "description": "Theorem/goal formula for smt_prove or smt_bv." },
+                    "formula": { "type": "string" },
+                    "int_vars": { "type": "array", "items": { "type": "string" }, "description": "Variables constrained to exact integers (QF_LIA / Hoare)." },
+                    "bit_width": { "type": "integer", "description": "Bit-vector width (1..=16, default 8) for smt_bv." },
+                    "prove": { "type": "boolean", "description": "For smt_bv: true to prove universally (default), false to check SAT." },
+                    "inequality": { "type": "string", "description": "Polynomial or quadratic inequality e.g. 'x^2 - 4*x + 5 > 0' or 'x^2 + y^2 - 2*x*y >= 0'." },
+                    "lower": { "type": ["number", "string"], "description": "Optional lower domain bound for univariate prove_inequality." },
+                    "upper": { "type": ["number", "string"], "description": "Optional upper domain bound for univariate prove_inequality." },
+                    "kind": { "type": "string", "enum": ["summation", "recurrence", "divisibility"], "description": "Kind for prove_induction." },
+                    "variable": { "type": "string" },
+                    "index_var": { "type": "string" },
+                    "base_n": { "type": "integer" },
+                    "term": { "type": "string" },
+                    "closed_form": { "type": "string" },
+                    "base_value": { "type": ["string", "number"] },
+                    "recurrence_rhs": { "type": "string" },
+                    "fn_symbol": { "type": "string" },
+                    "expression": { "type": "string" },
+                    "divisor": { "type": "integer" },
+                    "precondition": { "type": "string", "description": "Hoare triple precondition P." },
+                    "postcondition": { "type": "string", "description": "Hoare triple postcondition Q." },
+                    "statements": { "type": "array", "description": "Program AST for verify_hoare: [{type:'assign',var:'x',expr:'...'}, {type:'if',condition:'...',then:[...],else:[...]}, {type:'while',condition:'...',invariant:'...',variant:'...',body:[...]}, {type:'assert',condition:'...'}]." },
+                    "states": { "type": "array", "items": { "type": "string" }, "description": "Finite state names for model_check." },
+                    "initial_states": { "type": "array", "items": { "type": "string" } },
+                    "transitions": { "type": "array", "description": "Directed state transitions [[from, to], ...]." },
+                    "labels": { "type": "object", "description": "Map state_name -> [atomic_propositions]." },
+                    "property": { "type": "string", "description": "CTL temporal property e.g. 'AG ~(crit1 & crit2)' or 'AG (req -> AF ack)'." },
+                    "proof_kind": { "type": "string", "enum": ["propositional", "equational"], "description": "Mode for check_proof." },
+                    "steps": { "type": "array", "description": "Ordered proof steps for check_proof." },
+                    "goal": { "type": "string", "description": "Target goal formula for propositional check_proof." }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "lean_prove",
+            "description": "Built-in Pure-Rust Lean 4 Dependent Type Theory Kernel & Interactive Tactic Proof Assistant (inspired by Lean 4 / Mathlib / Pantograph). Supports: (1) `check_script`: verify full Lean 4 scripts (`def`, `axiom`, `theorem`/`lemma`/`example` with direct Curry-Howard proof terms OR `:= by ...` tactic proofs, `#check`, `#eval`, `#print`); (2) Interactive step-by-step Proof REPL (`start_proof`, `apply_tactic`, `undo_tactic`, `proof_state`) with Lean 4 Infoview goal state and 22 tactics (`intro`/`intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor`, `left`, `right`, `cases`, `induction`, `have`, `use`, `rw`, `simp`, `ring`, `linarith`, `omega`, `nlinarith`/`positivity`, `tauto`/`decide`, `bv_decide`, `contradiction`, `exfalso`, `symm`, `trans`, `sorry`); (3) `export_lean4`: export verified proofs as clean `.lean` source; (4) `check_term`, `eval_term`, `list_theorems`, `reset_env`, and optional `run_external_lean` bridge.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["check_script", "start_proof", "apply_tactic", "undo_tactic", "proof_state", "export_lean4", "check_term", "eval_term", "list_theorems", "reset_env", "run_external_lean"]
+                    },
+                    "script": { "type": "string", "description": "Lean 4 script for check_script (supports Unicode ∀ ∃ → ∧ ∨ ¬ ↔ and ASCII)." },
+                    "code": { "type": "string", "description": "Lean 4 source code for run_external_lean." },
+                    "persist": { "type": "boolean", "description": "Persist verified defs/theorems into global Lean env (default: false)." },
+                    "proof_session": { "type": "string", "description": "Named interactive proof session (default: 'default')." },
+                    "name": { "type": "string", "description": "Theorem name for start_proof." },
+                    "goal": { "type": "string", "description": "Lean 4 target proposition for start_proof e.g. '∀ (P Q : Prop), P ∧ Q → Q ∧ P'." },
+                    "hypotheses": { "type": "array", "description": "Optional initial hypotheses [{\"name\":\"h\",\"type\":\"x + y <= 10\"}]." },
+                    "tactic": { "type": "string", "description": "Single tactic or ';'-separated tactics for apply_tactic." },
+                    "tactics": { "type": "array", "items": { "type": "string" }, "description": "Ordered tactics list for apply_tactic." },
+                    "term": { "type": "string", "description": "Lean 4 expression/proof term for check_term or eval_term." }
+                },
+                "required": ["operation"]
+            }
+        }),
+    ]
+}

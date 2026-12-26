@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "quantummath": {
+      "command": "E:/QuantumMath-MCP/target/release/quantummath-mcp.exe",
+      "args": []
+    }
+  }
+}

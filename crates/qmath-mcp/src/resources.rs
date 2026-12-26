@@ -1,0 +1,138 @@
+//! Built-in MCP Resources exposing Wolfram syntax guides, CODATA constants, and live session state.
+
+use qmath_kernel::QuantumMathKernel;
+use qmath_kernel::engines::units::CODATA_CONSTANTS;
+use serde_json::{Value, json};
+
+pub fn list_resources_json() -> Vec<Value> {
+    vec![
+        json!({
+            "uri": "qmath://guide/wolfram-syntax",
+            "name": "QuantumMath Wolfram Language & LaTeX Syntax Guide",
+            "description": "Quick reference for supported Wolfram Language commands, LaTeX inputs, and session variables.",
+            "mimeType": "text/markdown"
+        }),
+        json!({
+            "uri": "qmath://catalog/codata-constants",
+            "name": "CODATA 2022 Physical & Astronomical Constants Catalog",
+            "description": "Full table of exact & measured physical constants with uncertainties and SI units.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "qmath://session/default",
+            "name": "Default Notebook Session State",
+            "description": "Live snapshot of variables, user functions, assumptions, and history in the default session.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "qmath://guide/formal-verification",
+            "name": "QuantumMath Formal Verification Guide",
+            "description": "Reference for Exact SMT (QF_LRA/QF_LIA/QF_BV), Sturm/SOS Inequality Proving, Induction, Hoare WP Program Verification, CTL Model Checking, and Proof Auditing.",
+            "mimeType": "text/markdown"
+        }),
+        json!({
+            "uri": "qmath://guide/lean4-prover",
+            "name": "QuantumMath Built-in Lean 4 Dependent Type Prover Guide",
+            "description": "Reference for Lean 4 syntax, Curry-Howard proof terms, interactive tactic REPL (22 tactics), and Lean 4 export.",
+            "mimeType": "text/markdown"
+        }),
+    ]
+}
+
+pub fn read_resource(kernel: &QuantumMathKernel, uri: &str) -> Result<Value, String> {
+    match uri {
+        "qmath://guide/wolfram-syntax" => Ok(json!({
+            "contents": [{
+                "uri": uri,
+                "mimeType": "text/markdown",
+                "text": WOLFRAM_GUIDE_MD
+            }]
+        })),
+        "qmath://catalog/codata-constants" => {
+            let list: Vec<Value> = CODATA_CONSTANTS
+                .iter()
+                .map(|c| json!({
+                    "key": c.key,
+                    "symbol": c.symbol,
+                    "name": c.name,
+                    "value": c.value,
+                    "uncertainty": c.uncertainty,
+                    "unit": c.unit
+                }))
+                .collect();
+            let text = serde_json::to_string_pretty(&list).unwrap_or_default();
+            Ok(json!({
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": text
+                }]
+            }))
+        }
+        "qmath://session/default" => {
+            let snap = kernel.sessions.with_session(Some("default"), |s| s.inspect_json());
+            let text = serde_json::to_string_pretty(&snap).unwrap_or_default();
+            Ok(json!({
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": text
+                }]
+            }))
+        }
+        "qmath://guide/formal-verification" => Ok(json!({
+            "contents": [{
+                "uri": uri,
+                "mimeType": "text/markdown",
+                "text": FORMAL_VERIFY_GUIDE_MD
+            }]
+        })),
+        "qmath://guide/lean4-prover" => Ok(json!({
+            "contents": [{
+                "uri": uri,
+                "mimeType": "text/markdown",
+                "text": LEAN4_GUIDE_MD
+            }]
+        })),
+        other => Err(format!("Unknown resource URI '{other}'.")),
+    }
+}
+
+const WOLFRAM_GUIDE_MD: &str = r#"# QuantumMath-MCP (Pure-Rust Kernel) Quick Reference
+
+## Wolfram Language Commands (`wolfram_eval`)
+- **Algebra**: `Simplify[...]`, `Expand[...]`, `Factor[...]`, `Cancel[...]`, `Together[...]`, `Apart[expr, x]`, `Collect[expr, x]`, `TrigExpand[...]`
+- **Solving**: `Solve[x^2 - 5x + 6 == 0, x]`, `NSolve[...]`, `Reduce[x^2 - 4 < 0, x]`
+- **Calculus**: `D[Sin[x]*Exp[x], x]`, `D[x^4, {x, 2}]`, `Integrate[Sin[x]^2, {x, 0, Pi}]`, `NIntegrate[Exp[-x^3], {x, 0, 1}]`, `Limit[Sin[x]/x, x -> 0]`, `Series[Exp[x], {x, 0, 6}]`, `Sum[1/k^2, {k, 1, Infinity}]`, `Product[k, {k, 1, 10}]`, `LaplaceTransform[Sin[3*t], t, s]`
+- **Vector Calculus**: `Grad[x^2 + y^2, {x, y}]`, `Div[{x^2, y^2}, {x, y}]`, `Curl[{-y, x, 0}, {x, y, z}]`, `Laplacian[x^2 + y^2, {x, y}]`
+- **Precision**: `N[Pi, 100]`, `N[Sqrt[2], 80]`, `ContinuedFraction[Pi, 12]`, `RootApproximant[1.618033988749895]`
+- **Linear Algebra**: `Det[{{1,2},{3,4}}]`, `Inverse[{{1,2},{3,4}}]`, `RowReduce[{{1,2,3},{4,5,6}}]`, `Eigenvalues[{{2,1},{1,2}}]`, `CharacteristicPolynomial[{{1,2},{3,4}}, lambda]`, `MatrixExp[{{0,1},{-1,0}}]`
+- **Number Theory**: `PrimeQ[997]`, `FactorInteger[2026]`, `Divisors[360]`, `EulerPhi[100]`, `GCD[48, 18]`, `PowerMod[2, 1000, 1000000007]`, `Fibonacci[100]`, `PartitionsP[50]`
+- **Session State**: `a = 5`, `f[x_] := x^3 - 1`, `f[a]`, `%` (last output), `%2` (second output), `expr /. x -> 3`
+- **LaTeX Input**: `\frac{x^2 - 1}{x - 1}`, `\sqrt{x^2 + 1}`, `\sin^2(x) + \cos^2(x)`
+"#;
+
+const FORMAL_VERIFY_GUIDE_MD: &str = r#"# QuantumMath Formal Verification Guide (`formal_verify`)
+
+1. **Exact Linear SMT (`smt_solve`, `smt_prove`)**: Uses Exact `BigRational` Dutertre-de Moura Simplex + Branch & Bound (`int_vars`) with infinitesimal strict bounds and Farkas conflict witnesses.
+2. **Bit-Vector SMT (`smt_bv`)**: Bit-blasts fixed-width bit-vectors (`bit_width: 4..16`) into DPLL SAT to prove bitwise identities or find exact wrap-around overflow counterexamples.
+3. **Real Algebraic / Polynomial Inequalities (`prove_inequality`)**: Exact Sturm's Theorem on univariate polynomials over $\mathbb{Q}[x]$ and Exact Rational LDLᵀ Sum-of-Squares certificates on multivariate quadratics.
+4. **Mathematical Induction (`prove_induction`)**: Proves `summation` closed forms, `recurrence` solutions, and `divisibility` theorems over $\mathbb{N}$.
+5. **Hoare Logic & Weakest Precondition Program Verifier (`verify_hoare`)**: Verifies `{P} C {Q}` with loop invariants & termination variants by discharging all VCs through the Exact SMT solver.
+6. **CTL Finite-State Model Checker (`model_check`)**: Evaluates `AG`, `AF`, `EG`, `EF`, `AX`, `EX`, `E[p U q]`, `A[p U q]` over Kripke structures with shortest BFS counterexample traces.
+7. **LCF Proof Certificate Checker (`check_proof`)**: Independently audits step-by-step propositional natural deduction or equational proofs.
+"#;
+
+const LEAN4_GUIDE_MD: &str = r#"# QuantumMath Built-in Lean 4 Prover (`lean_prove`)
+
+## Trusted Dependent Type Theory Kernel
+- Universes: `Prop` (`Sort 0`, impredicative with proof irrelevance), `Type` (`Sort 1`), `Type u`
+- Reductions: β, δ (`def` unfolding), ζ (`let`), ι (`Nat.add`, `Nat.mul`, `Nat.pow`, `Nat.rec`), η
+- Syntax: `def`, `axiom`, `theorem`, `lemma`, `example`, `#check`, `#eval`, `#print`
+
+## 22 Supported Lean 4 / Mathlib Tactics
+- **Core Logic & Dependent Types**: `intro`/`intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor`, `left`, `right`, `cases`, `induction`, `have`, `use`, `contradiction`, `exfalso`, `symm`, `trans`
+- **Rewriting & Simplification**: `rw [h, ← h2]`, `simp`, `simp [h]`
+- **Mathlib Automation (Exact Rust Engines)**: `ring` (CAS polynomial), `linarith` (Exact BigRational QF_LRA), `omega` (Exact QF_LIA + `Nat >= 0`), `nlinarith` / `positivity` (Exact Sturm/SOS), `tauto` / `decide` (DPLL SAT + WHNF), `bv_decide` (Exact QF_BV bit-blasting)
+- **Interactive Tree Search**: `start_proof` -> `apply_tactic` -> `undo_tactic` -> `proof_state` -> `export_lean4`
+"#;

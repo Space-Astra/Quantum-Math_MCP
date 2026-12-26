@@ -1,0 +1,817 @@
+//! Dual Exact-BigRational + High-Speed `nalgebra` Linear Algebra & Tensor Engine.
+//!
+//! Supports exact rational RREF (with step-by-step row operations!), exact Det/Inverse/Rank/Nullspace/
+//! Columnspace/CharPoly/Ax=b/Gram-Schmidt, PLUS fast numeric SVD, LU, QR, Cholesky, Eigenvalues/
+//! Eigenvectors, Matrix Exp (Padé), Matrix Power, Pseudoinverse, Norms, Condition Number,
+//! Kronecker Product, Vector Ops, and Matrix Property Inspection.
+
+use nalgebra::{Complex, DMatrix, DVector};
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::{One, Signed, ToPrimitive, Zero};
+use serde_json::{Value, json};
+
+use crate::cas::expr::{Expr, format_f64_clean};
+use crate::cas::parser::{float_to_rational, parse_expr};
+use crate::cas::simplify::{Poly, simplify};
+use crate::response::f64_to_json;
+use crate::safety::{MAX_MATRIX_DIM_EXACT, MAX_MATRIX_DIM_NUMERIC, MathError, MathResult};
+
+/// Parse a JSON 2D array into an exact BigRational matrix (if all entries are rational).
+pub fn parse_rat_matrix(val: &Value) -> MathResult<Vec<Vec<BigRational>>> {
+    let rows = val
+        .as_array()
+        .ok_or_else(|| MathError::Parse("Matrix must be a 2D array of numbers or exact fraction strings.".into()))?;
+    if rows.is_empty() {
+        return Err(MathError::Dimension("Matrix cannot be empty.".into()));
+    }
+    let m = rows.len();
+    let n = rows[0]
+        .as_array()
+        .ok_or_else(|| MathError::Parse("Matrix rows must be arrays.".into()))?
+        .len();
+    if n == 0 {
+        return Err(MathError::Dimension("Matrix cannot have 0 columns.".into()));
+    }
+    if m > MAX_MATRIX_DIM_EXACT || n > MAX_MATRIX_DIM_EXACT {
+        return Err(MathError::Safety(format!(
+            "Exact rational matrix dimension ({m}x{n}) exceeds exact limit ({MAX_MATRIX_DIM_EXACT})."
+        )));
+    }
+    let mut out = Vec::with_capacity(m);
+    for (r_idx, row) in rows.iter().enumerate() {
+        let cols = row
+            .as_array()
+            .ok_or_else(|| MathError::Parse(format!("Row {r_idx} is not an array.")))?;
+        if cols.len() != n {
+            return Err(MathError::Dimension(format!(
+                "Ragged matrix: row {r_idx} has {} cols, expected {n}.",
+                cols.len()
+            )));
+        }
+        let mut rvec = Vec::with_capacity(n);
+        for cell in cols {
+            rvec.push(json_to_rational(cell)?);
+        }
+        out.push(rvec);
+    }
+    Ok(out)
+}
+
+pub fn json_to_rational(v: &Value) -> MathResult<BigRational> {
+    if let Some(i) = v.as_i64() {
+        return Ok(BigRational::from_integer(BigInt::from(i)));
+    }
+    if let Some(f) = v.as_f64() {
+        return float_to_rational(f)
+            .ok_or_else(|| MathError::Parse(format!("Cannot convert float {f} to rational.")));
+    }
+    if let Some(s) = v.as_str() {
+        let expr = simplify(&parse_expr(s)?);
+        if let Some(r) = expr.as_rational() {
+            return Ok(r.clone());
+        }
+        if let Ok(f) = expr.eval_f64(&std::collections::HashMap::new())
+            && let Some(r) = float_to_rational(f)
+        {
+            return Ok(r);
+        }
+    }
+    Err(MathError::Parse(format!("Cannot parse matrix entry {v} as exact rational.")))
+}
+
+/// Parse a JSON 2D array into a numeric `nalgebra::DMatrix<f64>`.
+pub fn parse_f64_matrix(val: &Value) -> MathResult<DMatrix<f64>> {
+    let rows = val
+        .as_array()
+        .ok_or_else(|| MathError::Parse("Matrix must be a 2D array.".into()))?;
+    if rows.is_empty() {
+        return Err(MathError::Dimension("Matrix cannot be empty.".into()));
+    }
+    let m = rows.len();
+    let n = rows[0]
+        .as_array()
+        .ok_or_else(|| MathError::Parse("Matrix rows must be arrays.".into()))?
+        .len();
+    if n == 0 {
+        return Err(MathError::Dimension("Matrix cannot have 0 columns.".into()));
+    }
+    if m > MAX_MATRIX_DIM_NUMERIC || n > MAX_MATRIX_DIM_NUMERIC {
+        return Err(MathError::Safety(format!(
+            "Matrix dimension ({m}x{n}) exceeds numeric limit ({MAX_MATRIX_DIM_NUMERIC})."
+        )));
+    }
+    let mut data = Vec::with_capacity(m * n);
+    for (r_idx, row) in rows.iter().enumerate() {
+        let cols = row
+            .as_array()
+            .ok_or_else(|| MathError::Parse(format!("Row {r_idx} is not an array.")))?;
+        if cols.len() != n {
+            return Err(MathError::Dimension(format!("Row {r_idx} has length {}, expected {n}.", cols.len())));
+        }
+        for c in cols {
+            data.push(json_to_f64(c)?);
+        }
+    }
+    Ok(DMatrix::from_row_slice(m, n, &data))
+}
+
+pub fn json_to_f64(v: &Value) -> MathResult<f64> {
+    if let Some(f) = v.as_f64() {
+        return Ok(f);
+    }
+    if let Some(s) = v.as_str() {
+        let e = simplify(&parse_expr(s)?);
+        return e.eval_f64(&std::collections::HashMap::new());
+    }
+    Err(MathError::Parse(format!("Expected numeric entry, got {v}.")))
+}
+
+pub fn rat_matrix_to_json(m: &[Vec<BigRational>]) -> Value {
+    Value::Array(
+        m.iter()
+            .map(|r| {
+                Value::Array(
+                    r.iter()
+                        .map(|c| {
+                            if c.is_integer() {
+                                c.numer()
+                                    .to_i64()
+                                    .map(|i| json!(i))
+                                    .unwrap_or_else(|| json!(c.to_string()))
+                            } else {
+                                json!(c.to_string())
+                            }
+                        })
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
+pub fn rat_matrix_to_latex(m: &[Vec<BigRational>]) -> String {
+    let body = m
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|c| {
+                    if c.is_integer() {
+                        c.numer().to_string()
+                    } else if c.is_negative() {
+                        let p = -c;
+                        format!(r"-\frac{{{}}}{{{}}}", p.numer(), p.denom())
+                    } else {
+                        format!(r"\frac{{{}}}{{{}}}", c.numer(), c.denom())
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" & ")
+        })
+        .collect::<Vec<_>>()
+        .join(r" \\ ");
+    format!(r"\begin{{pmatrix}} {body} \end{{pmatrix}}")
+}
+
+pub fn f64_matrix_to_json(m: &DMatrix<f64>) -> Value {
+    Value::Array(
+        (0..m.nrows())
+            .map(|i| {
+                Value::Array(
+                    (0..m.ncols())
+                        .map(|j| {
+                            let v = m[(i, j)];
+                            f64_to_json(if v.abs() < 1e-13 { 0.0 } else { v })
+                        })
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Exact RREF over BigRational, returning (rref_matrix, pivot_columns, step_log).
+pub fn exact_rref(mat: &[Vec<BigRational>]) -> (Vec<Vec<BigRational>>, Vec<usize>, Vec<String>) {
+    let m = mat.len();
+    let n = mat[0].len();
+    let mut a = mat.to_vec();
+    let mut pivots = Vec::new();
+    let mut steps = Vec::new();
+    let mut row = 0usize;
+
+    for col in 0..n {
+        if row >= m {
+            break;
+        }
+        let Some(p) = (row..m).find(|&r| !a[r][col].is_zero()) else {
+            continue;
+        };
+        if p != row {
+            a.swap(row, p);
+            steps.push(format!("Swap R{} <-> R{}", row + 1, p + 1));
+        }
+        let pv = a[row][col].clone();
+        if !pv.is_one() {
+            for c in col..n {
+                a[row][c] = &a[row][c] / &pv;
+            }
+            steps.push(format!("R{} <- R{} / ({pv})", row + 1, row + 1));
+        }
+        for r in 0..m {
+            if r != row && !a[r][col].is_zero() {
+                let factor = a[r][col].clone();
+                for c in col..n {
+                    let sub = &factor * &a[row][c];
+                    a[r][c] -= sub;
+                }
+                steps.push(format!("R{} <- R{} - ({factor})*R{}", r + 1, r + 1, row + 1));
+            }
+        }
+        pivots.push(col);
+        row += 1;
+    }
+    (a, pivots, steps)
+}
+
+/// Exact determinant over BigRational via Bareiss/Gaussian elimination.
+pub fn exact_det(mat: &[Vec<BigRational>]) -> MathResult<BigRational> {
+    let n = mat.len();
+    if n == 0 || mat[0].len() != n {
+        return Err(MathError::Dimension("Determinant requires a square matrix.".into()));
+    }
+    let mut a = mat.to_vec();
+    let mut det = BigRational::one();
+    for col in 0..n {
+        let Some(p) = (col..n).find(|&r| !a[r][col].is_zero()) else {
+            return Ok(BigRational::zero());
+        };
+        if p != col {
+            a.swap(col, p);
+            det = -det;
+        }
+        let pv = a[col][col].clone();
+        det *= &pv;
+        for r in (col + 1)..n {
+            if !a[r][col].is_zero() {
+                let factor = &a[r][col] / &pv;
+                for c in col..n {
+                    let sub = &factor * &a[col][c];
+                    a[r][c] -= sub;
+                }
+            }
+        }
+    }
+    Ok(det)
+}
+
+/// Exact matrix inverse via Gauss-Jordan elimination on [A | I].
+pub fn exact_inverse(mat: &[Vec<BigRational>]) -> MathResult<Vec<Vec<BigRational>>> {
+    let n = mat.len();
+    if n == 0 || mat[0].len() != n {
+        return Err(MathError::Dimension("Matrix inverse requires a square matrix.".into()));
+    }
+    let mut aug = vec![vec![BigRational::zero(); 2 * n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            aug[i][j] = mat[i][j].clone();
+        }
+        aug[i][n + i] = BigRational::one();
+    }
+    let (rref, pivots, _) = exact_rref(&aug);
+    if pivots.len() < n || pivots[n - 1] >= n {
+        return Err(MathError::Domain("Matrix is singular (determinant = 0) and has no inverse.".into()));
+    }
+    Ok(rref.into_iter().map(|r| r[n..].to_vec()).collect())
+}
+
+/// Exact nullspace basis vectors from RREF.
+pub fn exact_nullspace(mat: &[Vec<BigRational>]) -> Vec<Vec<BigRational>> {
+    let n = mat[0].len();
+    let (rref, pivots, _) = exact_rref(mat);
+    let free_cols: Vec<usize> = (0..n).filter(|c| !pivots.contains(c)).collect();
+    let mut basis = Vec::new();
+    for &fc in &free_cols {
+        let mut vec = vec![BigRational::zero(); n];
+        vec[fc] = BigRational::one();
+        for (row_idx, &pc) in pivots.iter().enumerate() {
+            vec[pc] = -rref[row_idx][fc].clone();
+        }
+        basis.push(vec);
+    }
+    basis
+}
+
+/// Exact matrix multiplication over BigRational.
+pub fn rat_matmul(a: &[Vec<BigRational>], b: &[Vec<BigRational>]) -> MathResult<Vec<Vec<BigRational>>> {
+    let m = a.len();
+    let k = a[0].len();
+    if b.len() != k {
+        return Err(MathError::Dimension(format!(
+            "Cannot multiply {}x{} by {}x{}.",
+            m,
+            k,
+            b.len(),
+            b[0].len()
+        )));
+    }
+    let n = b[0].len();
+    let mut c = vec![vec![BigRational::zero(); n]; m];
+    for i in 0..m {
+        for p in 0..k {
+            if a[i][p].is_zero() {
+                continue;
+            }
+            for j in 0..n {
+                c[i][j] += &a[i][p] * &b[p][j];
+            }
+        }
+    }
+    Ok(c)
+}
+
+/// Exact trace of square matrix.
+pub fn exact_trace(mat: &[Vec<BigRational>]) -> MathResult<BigRational> {
+    let n = mat.len();
+    if n == 0 || mat[0].len() != n {
+        return Err(MathError::Dimension("Trace requires a square matrix.".into()));
+    }
+    let mut tr = BigRational::zero();
+    for i in 0..n {
+        tr += &mat[i][i];
+    }
+    Ok(tr)
+}
+
+/// Exact characteristic polynomial det(λI - A) via Faddeev-LeVerrier algorithm over BigRational!
+pub fn exact_charpoly(mat: &[Vec<BigRational>], var: &str) -> MathResult<(Poly, Expr)> {
+    let n = mat.len();
+    if n == 0 || mat[0].len() != n {
+        return Err(MathError::Dimension("Characteristic polynomial requires a square matrix.".into()));
+    }
+    // c_n = 1, M_1 = A, c_{n-1} = -tr(M_1), M_k = A*(M_{k-1} + c_{n-k+1}*I), c_{n-k} = -tr(M_k)/k
+    let mut coeffs = vec![BigRational::zero(); n + 1];
+    coeffs[n] = BigRational::one();
+    let mut m_cur = vec![vec![BigRational::zero(); n]; n];
+    for k in 1..=n {
+        if k == 1 {
+            m_cur = mat.to_vec();
+        } else {
+            let mut shifted = m_cur.clone();
+            let c_prev = coeffs[n - k + 1].clone();
+            for i in 0..n {
+                shifted[i][i] += &c_prev;
+            }
+            m_cur = rat_matmul(mat, &shifted)?;
+        }
+        let tr = exact_trace(&m_cur)?;
+        coeffs[n - k] = -tr / BigRational::from_integer(BigInt::from(k));
+    }
+    let poly = Poly::from_coeffs(coeffs);
+    let expr = poly.to_expr(var);
+    Ok((poly, expr))
+}
+
+/// Matrix exponential exp(A) via scaling & squaring with [6/6] Padé approximant (Higham 2005).
+pub fn matrix_exp_f64(a: &DMatrix<f64>) -> MathResult<DMatrix<f64>> {
+    if !a.is_square() {
+        return Err(MathError::Dimension("Matrix exponential requires a square matrix.".into()));
+    }
+    let n = a.nrows();
+    // Compute 1-norm
+    let norm1 = (0..n)
+        .map(|j| (0..n).map(|i| a[(i, j)].abs()).sum::<f64>())
+        .fold(0.0_f64, f64::max);
+    let s = ((norm1 / 0.5).log2().ceil().max(0.0)) as u32;
+    let scale = 2.0_f64.powi(-(s as i32));
+    let a_s = a * scale;
+
+    // [6/6] Padé coefficients: b_k = (12 - k)! 6! / (12! k! (6 - k)!)
+    let b = [1.0, 0.5, 5.0 / 44.0, 1.0 / 66.0, 1.0 / 792.0, 1.0 / 15840.0, 1.0 / 665280.0];
+    let eye = DMatrix::<f64>::identity(n, n);
+    let a2 = &a_s * &a_s;
+    let a4 = &a2 * &a2;
+    let a6 = &a4 * &a2;
+
+    let u = &a_s * (&eye * b[1] + &a2 * b[3] + &a4 * b[5]);
+    let v = &eye * b[0] + &a2 * b[2] + &a4 * b[4] + &a6 * b[6];
+    let num = &v + &u;
+    let den = &v - &u;
+    let Some(mut res) = den.lu().solve(&num) else {
+        return Err(MathError::Eval("Padé denominator became singular during matrix_exp.".into()));
+    };
+    for _ in 0..s {
+        res = &res * &res;
+    }
+    Ok(res)
+}
+
+/// Compute eigenvalues & eigenvectors (exact symmetric or general real Schur + complex eigenvalues).
+pub fn eigen_analysis(a: &DMatrix<f64>) -> MathResult<Value> {
+    if !a.is_square() {
+        return Err(MathError::Dimension("Eigendecomposition requires a square matrix.".into()));
+    }
+    let n = a.nrows();
+    let is_sym = (0..n).all(|i| (0..n).all(|j| (a[(i, j)] - a[(j, i)]).abs() < 1e-11));
+
+    if is_sym {
+        let eig = a.clone().symmetric_eigen();
+        let vals: Vec<Value> = eig.eigenvalues.iter().map(|&v| f64_to_json(if v.abs() < 1e-13 { 0.0 } else { v })).collect();
+        let vecs = f64_matrix_to_json(&eig.eigenvectors);
+        return Ok(json!({
+            "symmetric": true,
+            "eigenvalues": vals,
+            "eigenvectors_columns": vecs,
+        }));
+    }
+
+    let c_eigs = a.complex_eigenvalues();
+    let formatted: Vec<Value> = c_eigs
+        .iter()
+        .map(|z: &Complex<f64>| {
+            if z.im.abs() < 1e-11 {
+                json!({"real": if z.re.abs() < 1e-13 { 0.0 } else { z.re }, "imag": 0.0, "str": format_f64_clean(z.re)})
+            } else {
+                json!({
+                    "real": z.re,
+                    "imag": z.im,
+                    "str": format!("{} {} {}*I", format_f64_clean(z.re), if z.im >= 0.0 { "+" } else { "-" }, format_f64_clean(z.im.abs()))
+                })
+            }
+        })
+        .collect();
+
+    // For real eigenvalues, compute eigenvectors via nullspace of (A - lambda*I) via SVD!
+    let mut real_evecs = Vec::new();
+    for z in c_eigs.iter() {
+        if z.im.abs() < 1e-10 {
+            let shifted = a - DMatrix::<f64>::identity(n, n) * z.re;
+            let svd = shifted.svd(false, true);
+            if let Some(vt) = svd.v_t {
+                let last_row = vt.row(n - 1);
+                let vec: Vec<Value> = last_row.iter().map(|&v| f64_to_json(if v.abs() < 1e-13 { 0.0 } else { v })).collect();
+                real_evecs.push(json!({"eigenvalue": z.re, "eigenvector": vec}));
+            }
+        }
+    }
+
+    Ok(json!({
+        "symmetric": false,
+        "eigenvalues": formatted,
+        "real_eigenvectors": real_evecs,
+    }))
+}
+
+/// Inspect matrix mathematical properties (symmetric, skew-symmetric, orthogonal, PD, PSD, invertible, norms, condition number).
+pub fn matrix_properties(a: &DMatrix<f64>) -> Value {
+    let m = a.nrows();
+    let n = a.ncols();
+    let square = m == n;
+    let frob = a.norm();
+    let norm_1 = (0..n)
+        .map(|j| (0..m).map(|i| a[(i, j)].abs()).sum::<f64>())
+        .fold(0.0_f64, f64::max);
+    let norm_inf = (0..m)
+        .map(|i| (0..n).map(|j| a[(i, j)].abs()).sum::<f64>())
+        .fold(0.0_f64, f64::max);
+    let svd = a.clone().svd(false, false);
+    let svals: Vec<f64> = svd.singular_values.iter().copied().collect();
+    let s_max = svals.first().copied().unwrap_or(0.0);
+    let s_min = svals.last().copied().unwrap_or(0.0);
+    let tol = (m.max(n) as f64) * f64::EPSILON * s_max.max(1.0);
+    let rank = svals.iter().filter(|&&s| s > tol).count();
+    let cond = if s_min > 1e-15 { s_max / s_min } else { f64::INFINITY };
+
+    let mut props = json!({
+        "shape": [m, n],
+        "is_square": square,
+        "rank": rank,
+        "norms": {
+            "frobenius": frob,
+            "spectral_2": s_max,
+            "l1_col": norm_1,
+            "linf_row": norm_inf,
+            "nuclear": svals.iter().sum::<f64>(),
+        },
+        "condition_number": f64_to_json(cond),
+        "singular_values": svals.iter().map(|&v| f64_to_json(v)).collect::<Vec<_>>(),
+    });
+
+    if square {
+        let is_sym = (0..n).all(|i| (0..n).all(|j| (a[(i, j)] - a[(j, i)]).abs() < 1e-10));
+        let is_skew = (0..n).all(|i| (0..n).all(|j| (a[(i, j)] + a[(j, i)]).abs() < 1e-10));
+        let ata = a.transpose() * a;
+        let eye = DMatrix::<f64>::identity(n, n);
+        let is_orth = (ata - eye).norm() < 1e-9;
+        let is_pd = is_sym && a.clone().cholesky().is_some();
+        let det = a.determinant();
+        let tr = a.trace();
+        if let Some(obj) = props.as_object_mut() {
+            obj.insert("determinant".into(), f64_to_json(det));
+            obj.insert("trace".into(), f64_to_json(tr));
+            obj.insert("is_invertible".into(), json!(det.abs() > 1e-12));
+            obj.insert("is_symmetric".into(), json!(is_sym));
+            obj.insert("is_skew_symmetric".into(), json!(is_skew));
+            obj.insert("is_orthogonal".into(), json!(is_orth));
+            obj.insert("is_positive_definite".into(), json!(is_pd));
+        }
+    }
+    props
+}
+
+/// Master dispatcher for `linear_algebra` tool operations.
+pub fn dispatch_linalg(op: &str, params: &Value) -> MathResult<Value> {
+    let lower = op.to_lowercase();
+    match lower.as_str() {
+        "det" | "determinant" => {
+            if let Ok(rm) = parse_rat_matrix(&params["matrix"]) {
+                let d = exact_det(&rm)?;
+                return Ok(json!({
+                    "exact": d.to_string(),
+                    "approx": d.to_f64(),
+                    "latex": format_rat_latex(&d),
+                }));
+            }
+            let m = parse_f64_matrix(&params["matrix"])?;
+            Ok(json!({ "determinant": f64_to_json(m.determinant()) }))
+        }
+        "trace" => {
+            if let Ok(rm) = parse_rat_matrix(&params["matrix"]) {
+                let t = exact_trace(&rm)?;
+                return Ok(json!({ "exact": t.to_string(), "approx": t.to_f64() }));
+            }
+            let m = parse_f64_matrix(&params["matrix"])?;
+            Ok(json!({ "trace": f64_to_json(m.trace()) }))
+        }
+        "rref" => {
+            let rm = parse_rat_matrix(&params["matrix"])?;
+            let (rref, pivots, steps) = exact_rref(&rm);
+            Ok(json!({
+                "rref": rat_matrix_to_json(&rref),
+                "latex": rat_matrix_to_latex(&rref),
+                "pivot_columns": pivots,
+                "rank": pivots.len(),
+                "steps": steps,
+            }))
+        }
+        "rank" => {
+            if let Ok(rm) = parse_rat_matrix(&params["matrix"]) {
+                let (_, pivots, _) = exact_rref(&rm);
+                return Ok(json!({ "rank": pivots.len(), "pivot_columns": pivots }));
+            }
+            let m = parse_f64_matrix(&params["matrix"])?;
+            let p = matrix_properties(&m);
+            Ok(json!({ "rank": p["rank"] }))
+        }
+        "inverse" => {
+            if let Ok(rm) = parse_rat_matrix(&params["matrix"]) {
+                let inv = exact_inverse(&rm)?;
+                return Ok(json!({
+                    "exact": rat_matrix_to_json(&inv),
+                    "latex": rat_matrix_to_latex(&inv),
+                }));
+            }
+            let m = parse_f64_matrix(&params["matrix"])?;
+            let inv = m
+                .try_inverse()
+                .ok_or_else(|| MathError::Domain("Matrix is singular and not invertible.".into()))?;
+            Ok(json!({ "inverse": f64_matrix_to_json(&inv) }))
+        }
+        "pseudoinverse" | "pinv" => {
+            let m = parse_f64_matrix(&params["matrix"])?;
+            let pinv = m
+                .pseudo_inverse(1e-12)
+                .map_err(|e| MathError::Eval(format!("Pseudoinverse failed: {e}")))?;
+            Ok(json!({ "pseudoinverse": f64_matrix_to_json(&pinv) }))
+        }
+        "nullspace" | "kernel" => {
+            let rm = parse_rat_matrix(&params["matrix"])?;
+            let ns = exact_nullspace(&rm);
+            Ok(json!({
+                "nullity": ns.len(),
+                "basis": rat_matrix_to_json(&ns),
+            }))
+        }
+        "columnspace" => {
+            let rm = parse_rat_matrix(&params["matrix"])?;
+            let (_, pivots, _) = exact_rref(&rm);
+            let basis: Vec<Vec<BigRational>> = pivots
+                .iter()
+                .map(|&pc| rm.iter().map(|row| row[pc].clone()).collect())
+                .collect();
+            Ok(json!({
+                "dimension": basis.len(),
+                "pivot_columns": pivots,
+                "basis": rat_matrix_to_json(&basis),
+            }))
+        }
+        "solve_linear" | "solve" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            let b_arr = params["vector"]
+                .as_array()
+                .ok_or_else(|| MathError::Parse("Provide RHS vector in 'vector'.".into()))?;
+            let b_vals: Vec<f64> = b_arr.iter().map(json_to_f64).collect::<MathResult<_>>()?;
+            if a.nrows() != b_vals.len() {
+                return Err(MathError::Dimension("Row count of A must match length of b.".into()));
+            }
+            // Try exact rational solve first for square matrices
+            if a.is_square()
+                && let Ok(rm) = parse_rat_matrix(&params["matrix"])
+                && let Ok(rb) = b_arr.iter().map(json_to_rational).collect::<MathResult<Vec<_>>>()
+            {
+                let n = rm.len();
+                let mut aug = rm;
+                for i in 0..n {
+                    aug[i].push(rb[i].clone());
+                }
+                if let Ok(sol) = crate::cas::simplify::solve_rat_linear_unique(&mut aug) {
+                    return Ok(json!({
+                        "mode": "exact_unique",
+                        "exact": sol.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                        "approx": sol.iter().map(|r| r.to_f64()).collect::<Vec<_>>(),
+                    }));
+                }
+            }
+            let bvec = DVector::from_vec(b_vals);
+            let svd = a.clone().svd(true, true);
+            let x = svd
+                .solve(&bvec, 1e-12)
+                .map_err(|e| MathError::Eval(format!("Linear solve failed: {e}")))?;
+            let residual = (&a * &x - &bvec).norm();
+            Ok(json!({
+                "mode": if a.is_square() && residual < 1e-9 { "numeric_unique" } else { "least_squares" },
+                "solution": x.iter().map(|&v| f64_to_json(v)).collect::<Vec<_>>(),
+                "residual_norm": residual,
+            }))
+        }
+        "eigen" | "eigenvalues" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            eigen_analysis(&a)
+        }
+        "charpoly" => {
+            let rm = parse_rat_matrix(&params["matrix"])?;
+            let var = params["variable"].as_str().unwrap_or("lambda");
+            let (_, expr) = exact_charpoly(&rm, var)?;
+            Ok(json!({
+                "polynomial": crate::cas::format::to_pretty(&expr),
+                "latex": crate::cas::format::to_latex(&expr),
+                "wolfram": crate::cas::format::to_wolfram(&expr),
+            }))
+        }
+        "svd" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            let svd = a.svd(true, true);
+            Ok(json!({
+                "singular_values": svd.singular_values.iter().map(|&v| f64_to_json(v)).collect::<Vec<_>>(),
+                "U": svd.u.as_ref().map(f64_matrix_to_json),
+                "V_transpose": svd.v_t.as_ref().map(f64_matrix_to_json),
+            }))
+        }
+        "qr" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            let qr = a.qr();
+            Ok(json!({
+                "Q": f64_matrix_to_json(&qr.q()),
+                "R": f64_matrix_to_json(&qr.r()),
+            }))
+        }
+        "lu" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            let lu = a.lu();
+            let (p, l, u) = lu.unpack();
+            let mut p_mat = DMatrix::<f64>::identity(l.nrows(), l.nrows());
+            p.permute_rows(&mut p_mat);
+            Ok(json!({
+                "P": f64_matrix_to_json(&p_mat),
+                "L": f64_matrix_to_json(&l),
+                "U": f64_matrix_to_json(&u),
+            }))
+        }
+        "cholesky" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            let chol = a
+                .cholesky()
+                .ok_or_else(|| MathError::Domain("Matrix is not symmetric positive definite (Cholesky failed).".into()))?;
+            Ok(json!({ "L": f64_matrix_to_json(&chol.l()) }))
+        }
+        "matrix_exp" | "expm" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            let e = matrix_exp_f64(&a)?;
+            Ok(json!({ "exp_matrix": f64_matrix_to_json(&e) }))
+        }
+        "matrix_power" | "power" => {
+            let k = params["power"]
+                .as_i64()
+                .ok_or_else(|| MathError::Parse("Provide integer 'power' for matrix_power.".into()))?;
+            if k.abs() > 1000 {
+                return Err(MathError::Safety("Matrix power |k| capped at 1000.".into()));
+            }
+            if let Ok(rm) = parse_rat_matrix(&params["matrix"]) {
+                let n = rm.len();
+                if rm[0].len() != n {
+                    return Err(MathError::Dimension("Matrix power requires a square matrix.".into()));
+                }
+                let mut base = if k < 0 { exact_inverse(&rm)? } else { rm };
+                let mut e = k.unsigned_abs();
+                let mut acc = vec![vec![BigRational::zero(); n]; n];
+                for i in 0..n {
+                    acc[i][i] = BigRational::one();
+                }
+                while e > 0 {
+                    if e & 1 == 1 {
+                        acc = rat_matmul(&acc, &base)?;
+                    }
+                    e >>= 1;
+                    if e > 0 {
+                        base = rat_matmul(&base, &base)?;
+                    }
+                }
+                return Ok(json!({
+                    "exact": rat_matrix_to_json(&acc),
+                    "latex": rat_matrix_to_latex(&acc),
+                }));
+            }
+            let mut base = parse_f64_matrix(&params["matrix"])?;
+            if k < 0 {
+                base = base.try_inverse().ok_or_else(|| MathError::Domain("Singular matrix for negative power.".into()))?;
+            }
+            let n = base.nrows();
+            let mut acc = DMatrix::<f64>::identity(n, n);
+            let mut e = k.unsigned_abs();
+            while e > 0 {
+                if e & 1 == 1 {
+                    acc = &acc * &base;
+                }
+                base = &base * &base;
+                e >>= 1;
+            }
+            Ok(json!({ "result": f64_matrix_to_json(&acc) }))
+        }
+        "multiply" | "matmul" => {
+            if let (Ok(a), Ok(b)) = (parse_rat_matrix(&params["matrix"]), parse_rat_matrix(&params["matrix_b"])) {
+                let c = rat_matmul(&a, &b)?;
+                return Ok(json!({
+                    "exact": rat_matrix_to_json(&c),
+                    "latex": rat_matrix_to_latex(&c),
+                }));
+            }
+            let a = parse_f64_matrix(&params["matrix"])?;
+            let b = parse_f64_matrix(&params["matrix_b"])?;
+            if a.ncols() != b.nrows() {
+                return Err(MathError::Dimension("Inner matrix dimensions must match for multiplication.".into()));
+            }
+            Ok(json!({ "result": f64_matrix_to_json(&(a * b)) }))
+        }
+        "kronecker" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            let b = parse_f64_matrix(&params["matrix_b"])?;
+            let k = a.kronecker(&b);
+            Ok(json!({
+                "shape": [k.nrows(), k.ncols()],
+                "result": f64_matrix_to_json(&k),
+            }))
+        }
+        "gram_schmidt" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            // Treat rows (or columns) as input vectors; treat rows as vectors
+            let mut ortho: Vec<DVector<f64>> = Vec::new();
+            for i in 0..a.nrows() {
+                let mut v = DVector::from_iterator(a.ncols(), a.row(i).iter().copied());
+                for u in &ortho {
+                    let proj = v.dot(u);
+                    v -= u * proj;
+                }
+                let nrm = v.norm();
+                if nrm > 1e-12 {
+                    ortho.push(v / nrm);
+                }
+            }
+            let out: Vec<Vec<Value>> = ortho
+                .iter()
+                .map(|v| v.iter().map(|&x| f64_to_json(if x.abs() < 1e-13 { 0.0 } else { x })).collect())
+                .collect();
+            Ok(json!({ "orthonormal_basis": out, "dimension": out.len() }))
+        }
+        "properties" | "norms" | "condition_number" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            Ok(matrix_properties(&a))
+        }
+        "transpose" => {
+            let a = parse_f64_matrix(&params["matrix"])?;
+            Ok(json!({ "transpose": f64_matrix_to_json(&a.transpose()) }))
+        }
+        _ => Err(MathError::Unsupported(format!(
+            "Unknown linear_algebra operation '{op}'. Supported: det, trace, rank, rref, inverse, pseudoinverse, nullspace, columnspace, solve_linear, eigen, charpoly, svd, qr, lu, cholesky, matrix_exp, matrix_power, multiply, kronecker, gram_schmidt, transpose, properties."
+        ))),
+    }
+}
+
+fn format_rat_latex(r: &BigRational) -> String {
+    if r.is_integer() {
+        r.numer().to_string()
+    } else if r.is_negative() {
+        let p = -r;
+        format!(r"-\frac{{{}}}{{{}}}", p.numer(), p.denom())
+    } else {
+        format!(r"\frac{{{}}}{{{}}}", r.numer(), r.denom())
+    }
+}

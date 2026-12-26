@@ -1,0 +1,878 @@
+//! Wolfram Language Evaluator (60+ Built-ins) + Wolfram|Alpha Auto-Pods Generator.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use num_bigint::BigInt;
+use num_traits::{Signed, ToPrimitive};
+use serde_json::{Value, json};
+
+use crate::cas::calculus::{
+    curl, definite_integrate, differentiate, differentiate_n, divergence, gradient, integrate,
+    laplacian, limit, symbolic_product, symbolic_sum, taylor_series,
+};
+use crate::cas::expr::{Expr, MathConst, format_f64_clean};
+use crate::cas::format::{to_latex, to_pretty, to_wolfram};
+use crate::cas::parser::parse_expr;
+use crate::cas::simplify::{Poly, apart, cancel, collect, expand, factor, simplify, together, trig_expand};
+use crate::cas::solve::{solve_equation, solve_inequality};
+use crate::engines::{calculus_num, linalg, number_theory, precision, stats};
+use crate::response::{KernelResponse, Pod};
+use crate::safety::{MathError, MathResult};
+use crate::session::{MathSession, UserFunction};
+use crate::wolfram::parser::{WExpr, parse_wolfram};
+
+/// Evaluate a Wolfram Language, standard math, or LaTeX query in the given session and return Wolfram|Alpha-style Pods.
+pub fn eval_wolfram_query(
+    input: &str,
+    session: &mut MathSession,
+    include_pods: bool,
+    digits: usize,
+) -> KernelResponse {
+    let start = Instant::now();
+    let trimmed = input.trim();
+
+    // If input contains LaTeX backslashes, route through LaTeX-aware CAS parser first!
+    if trimmed.contains('\\') {
+        match parse_expr(trimmed) {
+            Ok(parsed) => {
+                let resolved = session.apply_env(&parsed);
+                let simplified = simplify(&resolved);
+                let sref = session.record("wolfram_eval", trimmed, to_pretty(&simplified), Some(simplified.clone()));
+                return build_expr_response(trimmed, &simplified, include_pods, digits, sref, start);
+            }
+            Err(e) => {
+                return KernelResponse::err("wolfram", "eval", e.to_string())
+                    .with_input(trimmed)
+                    .with_elapsed(start);
+            }
+        }
+    }
+
+    let w_ast = match parse_wolfram(trimmed) {
+        Ok(ast) => ast,
+        Err(w_err) => {
+            // Fallback to standard math parser (e.g. `[[1,2],[3,4]]` or `|x|`)
+            match parse_expr(trimmed) {
+                Ok(parsed) => {
+                    let resolved = session.apply_env(&parsed);
+                    let simplified = simplify(&resolved);
+                    let sref = session.record("wolfram_eval", trimmed, to_pretty(&simplified), Some(simplified.clone()));
+                    return build_expr_response(trimmed, &simplified, include_pods, digits, sref, start);
+                }
+                Err(_) => {
+                    return KernelResponse::err("wolfram", "eval", w_err.to_string())
+                        .with_input(trimmed)
+                        .with_hint("Use Wolfram syntax like Integrate[Sin[x]^2, {x, 0, Pi}], Solve[x^2-5x+6==0, x], N[Pi, 50], or standard/LaTeX math.")
+                        .with_elapsed(start);
+                }
+            }
+        }
+    };
+
+    match eval_wexpr(&w_ast, session, digits) {
+        Ok(EvalResult::Symbolic(expr)) => {
+            let sref = session.record("wolfram_eval", trimmed, to_pretty(&expr), Some(expr.clone()));
+            build_expr_response(trimmed, &expr, include_pods, digits, sref, start)
+        }
+        Ok(EvalResult::Structured { summary, data, pods, latex, wolfram }) => {
+            let sref = session.record("wolfram_eval", trimmed, &summary, None);
+            let mut resp = KernelResponse::ok("wolfram", "eval", data)
+                .with_input(trimmed)
+                .with_exact(summary)
+                .with_session_ref(sref)
+                .with_pods(pods)
+                .with_elapsed(start);
+            if let Some(l) = latex { resp = resp.with_latex(l); }
+            if let Some(w) = wolfram { resp = resp.with_wolfram(w); }
+            resp
+        }
+        Err(e) => KernelResponse::err("wolfram", "eval", e.to_string())
+            .with_input(trimmed)
+            .with_elapsed(start),
+    }
+}
+
+enum EvalResult {
+    Symbolic(Expr),
+    Structured {
+        summary: String,
+        data: Value,
+        pods: Vec<Pod>,
+        latex: Option<String>,
+        wolfram: Option<String>,
+    },
+}
+
+fn wexpr_to_cas(w: &WExpr, session: &MathSession) -> MathResult<Expr> {
+    let raw = match w {
+        WExpr::Int(s) => {
+            let bi = s.parse::<BigInt>().map_err(|_| MathError::Parse(format!("Invalid integer '{s}'.")))?;
+            Expr::bigint(bi)
+        }
+        WExpr::Float(s) => {
+            let v = s.parse::<f64>().map_err(|_| MathError::Parse(format!("Invalid float '{s}'.")))?;
+            Expr::float(v)
+        }
+        WExpr::OutRef(tok) => session.resolve_output_ref(tok)?,
+        WExpr::Sym(name) => match name.as_str() {
+            "Pi" | "pi" => Expr::Const(MathConst::Pi),
+            "E" | "e" => Expr::Const(MathConst::E),
+            "I" => Expr::Const(MathConst::I),
+            "Infinity" | "oo" | "inf" => Expr::Const(MathConst::Infinity),
+            "GoldenRatio" => Expr::Const(MathConst::GoldenRatio),
+            "EulerGamma" => Expr::Const(MathConst::EulerGamma),
+            "Catalan" => Expr::Const(MathConst::Catalan),
+            "Degree" => simplify(&Expr::div(Expr::Const(MathConst::Pi), Expr::int(180))),
+            other => Expr::Sym(other.to_string()),
+        },
+        WExpr::Str(s) => Expr::Sym(s.clone()),
+        WExpr::Neg(a) => Expr::neg(wexpr_to_cas(a, session)?),
+        WExpr::Add(ts) => Expr::Add(ts.iter().map(|t| wexpr_to_cas(t, session)).collect::<MathResult<_>>()?),
+        WExpr::Mul(fs) => Expr::Mul(fs.iter().map(|f| wexpr_to_cas(f, session)).collect::<MathResult<_>>()?),
+        WExpr::Div(a, b) => Expr::div(wexpr_to_cas(a, session)?, wexpr_to_cas(b, session)?),
+        WExpr::Pow(a, b) => Expr::pow(wexpr_to_cas(a, session)?, wexpr_to_cas(b, session)?),
+        WExpr::Rel(op, a, b) => Expr::Rel(*op, Box::new(wexpr_to_cas(a, session)?), Box::new(wexpr_to_cas(b, session)?)),
+        WExpr::Factorial(a) => Expr::call("factorial", vec![wexpr_to_cas(a, session)?]),
+        WExpr::List(items) => {
+            let cas_items: Vec<Expr> = items.iter().map(|it| wexpr_to_cas(it, session)).collect::<MathResult<_>>()?;
+            if !cas_items.is_empty() && cas_items.iter().all(|it| matches!(it, Expr::List(_))) {
+                let rows: Vec<Vec<Expr>> = cas_items
+                    .into_iter()
+                    .map(|it| match it { Expr::List(v) => v, _ => unreachable!() })
+                    .collect();
+                let cols = rows[0].len();
+                if cols > 0 && rows.iter().all(|r| r.len() == cols) {
+                    return Ok(Expr::Matrix(rows));
+                }
+                return Ok(Expr::List(rows.into_iter().map(Expr::List).collect()));
+            }
+            Expr::List(cas_items)
+        }
+        WExpr::Call(head, args) => {
+            let cas_args: Vec<Expr> = args.iter().map(|a| wexpr_to_cas(a, session)).collect::<MathResult<_>>()?;
+            let mapped = match head.as_str() {
+                "Sin" | "sin" => "sin",
+                "Cos" | "cos" => "cos",
+                "Tan" | "tan" => "tan",
+                "Cot" | "cot" => "cot",
+                "Sec" | "sec" => "sec",
+                "Csc" | "csc" => "csc",
+                "ArcSin" | "asin" | "arcsin" => "asin",
+                "ArcCos" | "acos" | "arccos" => "acos",
+                "ArcTan" | "atan" | "arctan" => "atan",
+                "Sinh" | "sinh" => "sinh",
+                "Cosh" | "cosh" => "cosh",
+                "Tanh" | "tanh" => "tanh",
+                "ArcSinh" | "asinh" => "asinh",
+                "ArcCosh" | "acosh" => "acosh",
+                "ArcTanh" | "atanh" => "atanh",
+                "Exp" | "exp" => "exp",
+                "Log" | "ln" | "log" => {
+                    if cas_args.len() == 2 {
+                        // Wolfram Log[base, x] -> log(x, base)
+                        return Ok(simplify(&Expr::div(
+                            Expr::call("ln", vec![cas_args[1].clone()]),
+                            Expr::call("ln", vec![cas_args[0].clone()]),
+                        )));
+                    }
+                    "ln"
+                }
+                "Log10" | "log10" => "log10",
+                "Log2" | "log2" => "log2",
+                "Sqrt" | "sqrt" => "sqrt",
+                "Abs" | "abs" => "abs",
+                "Sign" | "sign" => "sign",
+                "Re" => "re",
+                "Im" => "im",
+                "Conjugate" => "conj",
+                "Arg" => "arg",
+                "Floor" | "floor" => "floor",
+                "Ceiling" | "ceil" => "ceil",
+                "Round" | "round" => "round",
+                "Factorial" | "factorial" => "factorial",
+                "Gamma" | "gamma" => "gamma",
+                "Beta" | "beta" => "beta",
+                "Zeta" | "zeta" => "zeta",
+                "Erf" | "erf" => "erf",
+                "Erfc" | "erfc" => "erfc",
+                "BesselJ" | "besselj" => "besselj",
+                "ProductLog" | "LambertW" | "lambertw" => "lambertw",
+                "Binomial" | "binomial" => "binomial",
+                "Min" | "min" => "min",
+                "Max" | "max" => "max",
+                "Mod" | "mod" => "mod",
+                other => other,
+            };
+            Expr::call(mapped, cas_args)
+        }
+        WExpr::ReplaceAll(target, rule_spec) => {
+            let base = wexpr_to_cas(target, session)?;
+            let mut map = HashMap::new();
+            collect_rules(rule_spec, session, &mut map)?;
+            base.substitute(&map)
+        }
+        _ => return Err(MathError::Parse("Expression cannot be directly converted to scalar CAS AST.".into())),
+    };
+    Ok(session.apply_env(&raw))
+}
+
+fn collect_rules(w: &WExpr, session: &MathSession, map: &mut HashMap<String, Expr>) -> MathResult<()> {
+    match w {
+        WExpr::Rule(lhs, rhs) => {
+            let WExpr::Sym(var) = lhs.as_ref() else {
+                return Err(MathError::Parse("Replacement rule LHS must be a symbol (e.g. x -> 2).".into()));
+            };
+            map.insert(var.clone(), simplify(&wexpr_to_cas(rhs, session)?));
+            Ok(())
+        }
+        WExpr::List(items) => {
+            for it in items {
+                collect_rules(it, session, map)?;
+            }
+            Ok(())
+        }
+        _ => Err(MathError::Parse("Expected rule `x -> val` or list of rules `{x -> 1, y -> 2}`.".into())),
+    }
+}
+
+fn wexpr_to_json_matrix(w: &WExpr, session: &MathSession) -> MathResult<Value> {
+    let cas = simplify(&wexpr_to_cas(w, session)?);
+    match cas {
+        Expr::Matrix(rows) => Ok(Value::Array(
+            rows.iter()
+                .map(|r| Value::Array(r.iter().map(|c| json!(to_pretty(c))).collect()))
+                .collect(),
+        )),
+        _ => Err(MathError::Parse("Expected matrix like {{1, 2}, {3, 4}}.".into())),
+    }
+}
+
+fn extract_sym(w: &WExpr) -> MathResult<String> {
+    match w {
+        WExpr::Sym(s) => Ok(s.trim_end_matches('_').to_string()),
+        _ => Err(MathError::Parse("Expected variable symbol.".into())),
+    }
+}
+
+fn eval_wexpr(w: &WExpr, session: &mut MathSession, default_digits: usize) -> MathResult<EvalResult> {
+    match w {
+        // Variable assignment: x = expr
+        WExpr::Set(lhs, rhs) => {
+            if let WExpr::Sym(name) = lhs.as_ref() {
+                let val = match eval_wexpr(rhs, session, default_digits)? {
+                    EvalResult::Symbolic(e) => e,
+                    EvalResult::Structured { summary, .. } => parse_expr(&summary)?,
+                };
+                session.variables.insert(name.clone(), val.clone());
+                return Ok(EvalResult::Symbolic(val));
+            }
+            if let WExpr::Call(fname, params) = lhs.as_ref() {
+                let pnames: Vec<String> = params.iter().map(extract_sym).collect::<MathResult<_>>()?;
+                let body = simplify(&wexpr_to_cas(rhs, session)?);
+                session.functions.insert(fname.clone(), UserFunction { params: pnames, body: body.clone() });
+                return Ok(EvalResult::Symbolic(body));
+            }
+            Err(MathError::Parse("Invalid assignment LHS; use `x = expr` or `f[x_] := expr`.".into()))
+        }
+        // Delayed function definition: f[x_] := expr
+        WExpr::SetDelayed(lhs, rhs) => {
+            if let WExpr::Call(fname, params) = lhs.as_ref() {
+                let pnames: Vec<String> = params.iter().map(extract_sym).collect::<MathResult<_>>()?;
+                let body = wexpr_to_cas(rhs, session)?;
+                session.functions.insert(fname.clone(), UserFunction { params: pnames.clone(), body: body.clone() });
+                return Ok(EvalResult::Structured {
+                    summary: format!("{fname}({}) := {}", pnames.join(", "), to_pretty(&body)),
+                    data: json!({ "defined_function": fname, "params": pnames, "body": to_pretty(&body) }),
+                    pods: vec![Pod::new("Function Defined", format!("{fname}({}) := {}", pnames.join(", "), to_pretty(&body))).with_latex(to_latex(&body))],
+                    latex: Some(to_latex(&body)),
+                    wolfram: Some(format!("{fname}[{}] := {}", pnames.iter().map(|p| format!("{p}_")).collect::<Vec<_>>().join(", "), to_wolfram(&body))),
+                });
+            }
+            Err(MathError::Parse("SetDelayed `:=` requires function pattern `f[x_] := body`.".into()))
+        }
+        WExpr::Call(head, args) => eval_wolfram_call(head, args, session, default_digits),
+        _ => {
+            let cas = simplify(&wexpr_to_cas(w, session)?);
+            Ok(EvalResult::Symbolic(cas))
+        }
+    }
+}
+
+fn eval_wolfram_call(
+    head: &str,
+    args: &[WExpr],
+    session: &mut MathSession,
+    default_digits: usize,
+) -> MathResult<EvalResult> {
+    let need = |k: usize| -> MathResult<&WExpr> {
+        args.get(k).ok_or_else(|| MathError::Parse(format!("{head} missing argument #{}.", k + 1)))
+    };
+
+    match head {
+        // ---- Algebra ----
+        "Simplify" | "FullSimplify" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let s = cancel(&simplify(&e), None);
+            Ok(EvalResult::Symbolic(s))
+        }
+        "Expand" => Ok(EvalResult::Symbolic(expand(&wexpr_to_cas(need(0)?, session)?))),
+        "Factor" => Ok(EvalResult::Symbolic(factor(&wexpr_to_cas(need(0)?, session)?, None))),
+        "Cancel" => Ok(EvalResult::Symbolic(cancel(&wexpr_to_cas(need(0)?, session)?, None))),
+        "Together" => Ok(EvalResult::Symbolic(together(&wexpr_to_cas(need(0)?, session)?))),
+        "Apart" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let var = args.get(1).and_then(|w| extract_sym(w).ok()).or_else(|| e.free_symbols().into_iter().next()).unwrap_or_else(|| "x".into());
+            Ok(EvalResult::Symbolic(apart(&e, &var)?))
+        }
+        "Collect" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let var = extract_sym(need(1)?)?;
+            Ok(EvalResult::Symbolic(collect(&e, &var)))
+        }
+        "TrigExpand" => Ok(EvalResult::Symbolic(trig_expand(&wexpr_to_cas(need(0)?, session)?))),
+        "Solve" | "NSolve" => {
+            let eq = wexpr_to_cas(need(0)?, session)?;
+            let var = args
+                .get(1)
+                .and_then(|w| extract_sym(w).ok())
+                .or_else(|| eq.free_symbols().into_iter().next())
+                .unwrap_or_else(|| "x".into());
+            let (sols, steps) = solve_equation(&eq, &var)?;
+            let sol_json: Vec<Value> = sols
+                .iter()
+                .map(|s| json!({ "exact": to_pretty(s), "approx": s.try_approx_string(), "latex": to_latex(s), "wolfram": format!("{var} -> {}", to_wolfram(s)) }))
+                .collect();
+            let wf = format!(
+                "{{{}}}",
+                sols.iter().map(|s| format!("{{{var} -> {}}}", to_wolfram(s))).collect::<Vec<_>>().join(", ")
+            );
+            let ltx = sols.iter().map(|s| format!("{var} = {}", to_latex(s))).collect::<Vec<_>>().join(r",\; ");
+            Ok(EvalResult::Structured {
+                summary: sols.iter().map(|s| format!("{var} = {}", to_pretty(s))).collect::<Vec<_>>().join(", "),
+                data: json!({ "variable": var, "solutions": sol_json, "steps": steps }),
+                pods: vec![
+                    Pod::new("Solutions", sol_json).with_latex(ltx.clone()).with_wolfram(wf.clone()),
+                    Pod::new("Steps", steps),
+                ],
+                latex: Some(ltx),
+                wolfram: Some(wf),
+            })
+        }
+        "Reduce" => {
+            let rel = wexpr_to_cas(need(0)?, session)?;
+            let var = args.get(1).and_then(|w| extract_sym(w).ok()).or_else(|| rel.free_symbols().into_iter().next()).unwrap_or_else(|| "x".into());
+            let (interval, steps) = solve_inequality(&rel, &var)?;
+            Ok(EvalResult::Structured {
+                summary: interval.clone(),
+                data: json!({ "variable": var, "solution_set": interval, "steps": steps }),
+                pods: vec![Pod::new("Solution Set", interval), Pod::new("Steps", steps)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+
+        // ---- Calculus ----
+        "D" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let spec = need(1)?;
+            let res = match spec {
+                WExpr::List(pair) if pair.len() == 2 => {
+                    let var = extract_sym(&pair[0])?;
+                    let ord = wexpr_to_cas(&pair[1], session)?.as_i64().unwrap_or(1) as usize;
+                    differentiate_n(&e, &var, ord)?
+                }
+                _ => {
+                    let var = extract_sym(spec)?;
+                    differentiate(&e, &var)?
+                }
+            };
+            Ok(EvalResult::Symbolic(res))
+        }
+        "Integrate" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let spec = need(1)?;
+            let res = match spec {
+                WExpr::List(triple) if triple.len() == 3 => {
+                    let var = extract_sym(&triple[0])?;
+                    let lo = wexpr_to_cas(&triple[1], session)?;
+                    let hi = wexpr_to_cas(&triple[2], session)?;
+                    definite_integrate(&e, &var, &lo, &hi)?
+                }
+                _ => {
+                    let var = extract_sym(spec)?;
+                    integrate(&e, &var)?
+                }
+            };
+            Ok(EvalResult::Symbolic(res))
+        }
+        "NIntegrate" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let WExpr::List(triple) = need(1)? else {
+                return Err(MathError::Parse("NIntegrate requires {var, a, b}.".into()));
+            };
+            if triple.len() != 3 {
+                return Err(MathError::Parse("NIntegrate bounds must be {var, a, b}.".into()));
+            }
+            let var = extract_sym(&triple[0])?;
+            let lo = wexpr_to_cas(&triple[1], session)?.eval_f64(&HashMap::new())?;
+            let hi = wexpr_to_cas(&triple[2], session)?.eval_f64(&HashMap::new())?;
+            let f = |x: f64| e.eval_at(&var, x);
+            let (val, err) = calculus_num::quad_adaptive(&f, lo, hi, 1e-11)?;
+            Ok(EvalResult::Structured {
+                summary: format_f64_clean(val),
+                data: json!({ "value": val, "error_estimate": err }),
+                pods: vec![Pod::new("Numerical Integral", json!({ "value": val, "error_estimate": err }))],
+                latex: None,
+                wolfram: Some(format_f64_clean(val)),
+            })
+        }
+        "Limit" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let WExpr::Rule(v_w, pt_w) = need(1)? else {
+                return Err(MathError::Parse("Limit requires `x -> a` rule.".into()));
+            };
+            let var = extract_sym(v_w)?;
+            let pt = wexpr_to_cas(pt_w, session)?;
+            let dir = if let Some(WExpr::Rule(k, v)) = args.get(2)
+                && matches!(k.as_ref(), WExpr::Sym(s) if s == "Direction")
+            {
+                let dv = wexpr_to_cas(v, session)?.as_i64().unwrap_or(0);
+                // Wolfram convention: Direction -> -1 means from above (+), Direction -> 1 means from below (-)
+                if dv < 0 { 1 } else if dv > 0 { -1 } else { 0 }
+            } else {
+                0
+            };
+            Ok(EvalResult::Symbolic(limit(&e, &var, &pt, dir)?))
+        }
+        "Series" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let WExpr::List(triple) = need(1)? else {
+                return Err(MathError::Parse("Series requires {x, x0, order}.".into()));
+            };
+            let var = extract_sym(&triple[0])?;
+            let pt = wexpr_to_cas(&triple[1], session)?;
+            let ord = wexpr_to_cas(&triple[2], session)?.as_i64().unwrap_or(5) as usize;
+            Ok(EvalResult::Symbolic(taylor_series(&e, &var, &pt, ord)?))
+        }
+        "Sum" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let WExpr::List(triple) = need(1)? else {
+                return Err(MathError::Parse("Sum requires {k, a, b}.".into()));
+            };
+            let var = extract_sym(&triple[0])?;
+            let lo = wexpr_to_cas(&triple[1], session)?;
+            let hi = wexpr_to_cas(&triple[2], session)?;
+            Ok(EvalResult::Symbolic(symbolic_sum(&e, &var, &lo, &hi)?))
+        }
+        "Product" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let WExpr::List(triple) = need(1)? else {
+                return Err(MathError::Parse("Product requires {k, a, b}.".into()));
+            };
+            let var = extract_sym(&triple[0])?;
+            let lo = wexpr_to_cas(&triple[1], session)?;
+            let hi = wexpr_to_cas(&triple[2], session)?;
+            Ok(EvalResult::Symbolic(symbolic_product(&e, &var, &lo, &hi)?))
+        }
+        "LaplaceTransform" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            let t = extract_sym(need(1)?)?;
+            let s = extract_sym(need(2)?)?;
+            let val = calculus_num::symbolic_laplace(&e, &t, &s)?;
+            Ok(EvalResult::Structured {
+                summary: val["transform"].as_str().unwrap_or("").to_string(),
+                data: val.clone(),
+                pods: vec![Pod::new("Laplace Transform", val["transform"].clone()).with_latex(val["latex"].as_str().unwrap_or(""))],
+                latex: val["latex"].as_str().map(String::from),
+                wolfram: val["wolfram"].as_str().map(String::from),
+            })
+        }
+        "Grad" | "Div" | "Curl" | "Laplacian" => {
+            let WExpr::List(v_ws) = need(1)? else {
+                return Err(MathError::Parse(format!("{head} requires variable list {{x, y, ...}}.")));
+            };
+            let vars: Vec<String> = v_ws.iter().map(extract_sym).collect::<MathResult<_>>()?;
+            match head {
+                "Grad" => Ok(EvalResult::Symbolic(Expr::List(gradient(&wexpr_to_cas(need(0)?, session)?, &vars)?))),
+                "Laplacian" => Ok(EvalResult::Symbolic(laplacian(&wexpr_to_cas(need(0)?, session)?, &vars)?)),
+                "Div" => {
+                    let WExpr::List(f_ws) = need(0)? else { return Err(MathError::Parse("Div requires vector field list.".into())); };
+                    let fs: Vec<Expr> = f_ws.iter().map(|x| wexpr_to_cas(x, session)).collect::<MathResult<_>>()?;
+                    Ok(EvalResult::Symbolic(divergence(&fs, &vars)?))
+                }
+                "Curl" => {
+                    let WExpr::List(f_ws) = need(0)? else { return Err(MathError::Parse("Curl requires 3D vector field list.".into())); };
+                    let fs: Vec<Expr> = f_ws.iter().map(|x| wexpr_to_cas(x, session)).collect::<MathResult<_>>()?;
+                    Ok(EvalResult::Symbolic(Expr::List(curl(&fs, &vars)?)))
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        // ---- Arbitrary Precision ----
+        "N" => {
+            let e = simplify(&wexpr_to_cas(need(0)?, session)?);
+            let d = args
+                .get(1)
+                .and_then(|w| wexpr_to_cas(w, session).ok())
+                .and_then(|x| x.as_i64())
+                .map(|x| x as usize)
+                .unwrap_or(default_digits.max(30));
+            let val = precision::eval_expr_arbitrary_precision(&e, d)?;
+            let s = val.to_string();
+            Ok(EvalResult::Structured {
+                summary: s.clone(),
+                data: json!({ "digits": d, "value": s }),
+                pods: vec![Pod::new(format!("Decimal Approximation ({d} digits)"), s.clone())],
+                latex: Some(s.clone()),
+                wolfram: Some(s),
+            })
+        }
+        "ContinuedFraction" => {
+            let x = wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?;
+            let n = args.get(1).and_then(|w| wexpr_to_cas(w, session).ok()).and_then(|v| v.as_i64()).unwrap_or(15) as usize;
+            let cf = precision::continued_fraction(x, n)?;
+            Ok(EvalResult::Structured {
+                summary: cf["terms"].to_string(),
+                data: cf.clone(),
+                pods: vec![Pod::new("Continued Fraction", cf)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "RootApproximant" | "Identify" => {
+            let x = wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?;
+            let res = precision::identify_constant(x, 1e-8);
+            Ok(EvalResult::Structured {
+                summary: res["best_match"].as_str().unwrap_or("No match").to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("Closed-Form Candidates", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+
+        // ---- Linear Algebra ----
+        "Det" | "Tr" | "Inverse" | "Transpose" | "RowReduce" | "MatrixRank" | "NullSpace"
+        | "Eigenvalues" | "Eigensystem" | "CharacteristicPolynomial" | "MatrixExp" => {
+            let mat_val = wexpr_to_json_matrix(need(0)?, session)?;
+            let op_name = match head {
+                "Det" => "det",
+                "Tr" => "trace",
+                "Inverse" => "inverse",
+                "Transpose" => "transpose",
+                "RowReduce" => "rref",
+                "MatrixRank" => "rank",
+                "NullSpace" => "nullspace",
+                "Eigenvalues" | "Eigensystem" => "eigen",
+                "CharacteristicPolynomial" => "charpoly",
+                "MatrixExp" => "matrix_exp",
+                _ => unreachable!(),
+            };
+            let var = args.get(1).and_then(|w| extract_sym(w).ok()).unwrap_or_else(|| "lambda".into());
+            let res = linalg::dispatch_linalg(op_name, &json!({ "matrix": mat_val, "variable": var }))?;
+            Ok(EvalResult::Structured {
+                summary: res.to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new(head, res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "MatrixPower" => {
+            let mat_val = wexpr_to_json_matrix(need(0)?, session)?;
+            let p = wexpr_to_cas(need(1)?, session)?.as_i64().ok_or_else(|| MathError::Parse("MatrixPower expects integer exponent.".into()))?;
+            let res = linalg::dispatch_linalg("matrix_power", &json!({ "matrix": mat_val, "power": p }))?;
+            Ok(EvalResult::Structured {
+                summary: res.to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("MatrixPower", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "KroneckerProduct" => {
+            let m1 = wexpr_to_json_matrix(need(0)?, session)?;
+            let m2 = wexpr_to_json_matrix(need(1)?, session)?;
+            let res = linalg::dispatch_linalg("kronecker", &json!({ "matrix": m1, "matrix_b": m2 }))?;
+            Ok(EvalResult::Structured {
+                summary: res["result"].to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("KroneckerProduct", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+
+        // ---- Number Theory & Combinatorics ----
+        "PrimeQ" => {
+            let n = wexpr_to_cas(need(0)?, session)?;
+            let res = number_theory::dispatch_number_theory("is_prime", &json!({ "n": to_pretty(&n) }))?;
+            let b = res["is_prime"].as_bool().unwrap_or(false);
+            Ok(EvalResult::Structured {
+                summary: if b { "True".into() } else { "False".into() },
+                data: res.clone(),
+                pods: vec![Pod::new("Primality", res)],
+                latex: None,
+                wolfram: Some(if b { "True".into() } else { "False".into() }),
+            })
+        }
+        "FactorInteger" => {
+            let n = wexpr_to_cas(need(0)?, session)?;
+            let res = number_theory::dispatch_number_theory("factor_int", &json!({ "n": to_pretty(&n) }))?;
+            Ok(EvalResult::Structured {
+                summary: res["pretty"].as_str().unwrap_or("").to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("Prime Factorization", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "Divisors" | "EulerPhi" | "MoebiusMu" | "NextPrime" | "PrimePi" | "Prime" => {
+            let n = wexpr_to_cas(need(0)?, session)?;
+            let op_n = match head {
+                "Divisors" => "divisors",
+                "EulerPhi" => "totient",
+                "MoebiusMu" => "mobius",
+                "NextPrime" => "next_prime",
+                "PrimePi" => "prime_pi",
+                "Prime" => "nth_prime",
+                _ => unreachable!(),
+            };
+            let n_val = if let Some(u) = n.as_i64() { json!(u) } else { json!(to_pretty(&n)) };
+            let res = number_theory::dispatch_number_theory(op_n, &json!({ "n": n_val }))?;
+            Ok(EvalResult::Structured {
+                summary: res.to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new(head, res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "GCD" | "LCM" | "ExtendedGCD" => {
+            let a = to_pretty(&wexpr_to_cas(need(0)?, session)?);
+            let b = to_pretty(&wexpr_to_cas(need(1)?, session)?);
+            let res = number_theory::dispatch_number_theory("extended_gcd", &json!({ "a": a, "b": b }))?;
+            let sum = match head {
+                "GCD" => res["gcd"].as_str().unwrap_or("").to_string(),
+                "LCM" => res["lcm"].as_str().unwrap_or("").to_string(),
+                _ => res.to_string(),
+            };
+            Ok(EvalResult::Structured {
+                summary: sum,
+                data: res.clone(),
+                pods: vec![Pod::new(head, res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "PowerMod" => {
+            let a = to_pretty(&wexpr_to_cas(need(0)?, session)?);
+            let e = to_pretty(&wexpr_to_cas(need(1)?, session)?);
+            let m = to_pretty(&wexpr_to_cas(need(2)?, session)?);
+            let res = number_theory::dispatch_number_theory("mod_pow", &json!({ "a": a, "exp": e, "modulus": m }))?;
+            Ok(EvalResult::Structured {
+                summary: res["result"].as_str().unwrap_or("").to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("PowerMod", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "Fibonacci" | "CatalanNumber" | "PartitionsP" | "BellB" => {
+            let n = wexpr_to_cas(need(0)?, session)?.as_i64().ok_or_else(|| MathError::Parse("Expected non-negative integer.".into()))?;
+            let kind = match head {
+                "Fibonacci" => "fibonacci",
+                "CatalanNumber" => "catalan",
+                "PartitionsP" => "partitions",
+                "BellB" => "bell",
+                _ => unreachable!(),
+            };
+            let res = number_theory::dispatch_number_theory("combinatorics", &json!({ "kind": kind, "n": n }))?;
+            Ok(EvalResult::Structured {
+                summary: res["value"].as_str().unwrap_or("").to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new(head, res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+
+        // ---- Statistics on Wolfram Lists ----
+        "Mean" | "Median" | "Variance" | "StandardDeviation" | "Total" => {
+            let WExpr::List(items) = need(0)? else {
+                return Err(MathError::Parse(format!("{head} expects a list {{...}}.")));
+            };
+            let data: Vec<f64> = items
+                .iter()
+                .map(|w| wexpr_to_cas(w, session)?.eval_f64(&HashMap::new()))
+                .collect::<MathResult<_>>()?;
+            let desc = stats::descriptive_stats(&data)?;
+            let key = match head {
+                "Mean" => "mean",
+                "Median" => "median",
+                "Variance" => "variance_sample",
+                "StandardDeviation" => "std_sample",
+                "Total" => "sum",
+                _ => unreachable!(),
+            };
+            Ok(EvalResult::Structured {
+                summary: desc[key].to_string(),
+                data: json!({ key: desc[key], "full_stats": desc }),
+                pods: vec![Pod::new(head, desc[key].clone())],
+                latex: None,
+                wolfram: None,
+            })
+        }
+
+        // ---- Formal Verification Shortcuts ----
+        "ProveInequality" => {
+            let rel = wexpr_to_cas(need(0)?, session)?;
+            let res = crate::formal::real_alg::run_prove_inequality(&json!({ "inequality": to_pretty(&rel) }))?;
+            Ok(EvalResult::Structured {
+                summary: res["status"].as_str().unwrap_or("").to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("Formal Inequality Proof", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "SMTProve" => {
+            let goal_s = match need(0)? {
+                WExpr::Str(s) => s.clone(),
+                other => to_pretty(&wexpr_to_cas(other, session)?),
+            };
+            let res = crate::formal::smt_lra::run_smt_lra_lia(&json!({ "theorem": goal_s }), true)?;
+            Ok(EvalResult::Structured {
+                summary: res["status"].as_str().unwrap_or("").to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("Exact SMT Formal Proof", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+
+        // ---- Default: treat as symbolic math function or user-defined function ----
+        _ => {
+            let cas = simplify(&wexpr_to_cas(&WExpr::Call(head.to_string(), args.to_vec()), session)?);
+            Ok(EvalResult::Symbolic(cas))
+        }
+    }
+}
+
+/// Build a rich Wolfram|Alpha-style response with automatic contextual Pods for any symbolic Expr.
+fn build_expr_response(
+    input: &str,
+    expr: &Expr,
+    include_pods: bool,
+    digits: usize,
+    sref: String,
+    start: Instant,
+) -> KernelResponse {
+    let pretty = to_pretty(expr);
+    let latex = to_latex(expr);
+    let wolfram = to_wolfram(expr);
+    let approx = expr.try_approx_string();
+
+    let mut pods = Vec::new();
+    pods.push(Pod::new("Result", pretty.as_str()).with_latex(&latex).with_wolfram(&wolfram));
+
+    if include_pods {
+        // 1. Constant numeric decimal pod
+        if expr.is_constant() && !matches!(expr, Expr::List(_) | Expr::Matrix(_) | Expr::Rel(_, _, _)) {
+            if let Ok(hp) = precision::eval_expr_arbitrary_precision(expr, digits.clamp(15, 50)) {
+                let hps = hp.to_string();
+                if hps != pretty {
+                    pods.push(Pod::new(format!("Decimal Approximation ({} digits)", digits.clamp(15, 50)), hps));
+                }
+            } else if let Some(ref a) = approx
+                && a != &pretty
+            {
+                pods.push(Pod::new("Decimal Approximation", a.as_str()));
+            }
+        }
+
+        // 2. Integer properties pod (just like Wolfram|Alpha!)
+        if let Expr::Rat(r) = expr
+            && r.is_integer()
+            && r.numer().is_positive()
+            && let Some(n_u64) = r.numer().to_u64()
+            && n_u64 >= 2
+            && n_u64 <= 10_000_000_000_000
+        {
+            let bi = r.numer().clone();
+            if let Ok(facs) = number_theory::factor_integer(&bi) {
+                let fac_str = facs
+                    .iter()
+                    .map(|(p, &e)| if e == 1 { p.to_string() } else { format!("{p}^{e}") })
+                    .collect::<Vec<_>>()
+                    .join(" * ");
+                pods.push(Pod::new(
+                    "Number Theory Properties",
+                    json!({
+                        "prime_factorization": fac_str,
+                        "is_prime": number_theory::is_prime(&bi),
+                        "binary": format!("0b{:b}", n_u64),
+                        "hexadecimal": format!("0x{:X}", n_u64),
+                        "totient": number_theory::euler_totient(&bi).ok().map(|t| t.to_string()),
+                    }),
+                ));
+            }
+        }
+
+        // 3. Single-variable symbolic expression pods: Factored, Expanded, Roots, Derivative, Integral!
+        let vars = expr.free_symbols();
+        if vars.len() == 1 && !matches!(expr, Expr::Rel(_, _, _) | Expr::List(_) | Expr::Matrix(_)) {
+            let var = vars.into_iter().next().unwrap();
+            let fac = factor(expr, Some(&var));
+            if to_pretty(&fac) != pretty {
+                pods.push(Pod::new("Factored Form", to_pretty(&fac)).with_latex(to_latex(&fac)).with_wolfram(to_wolfram(&fac)));
+            }
+            let exp = expand(expr);
+            if to_pretty(&exp) != pretty && to_pretty(&exp) != to_pretty(&fac) {
+                pods.push(Pod::new("Expanded Form", to_pretty(&exp)).with_latex(to_latex(&exp)));
+            }
+            if Poly::from_expr(expr, &var).is_some_and(|p| p.degree() >= 1 && p.degree() <= 6)
+                && let Ok((roots, _)) = solve_equation(expr, &var)
+            {
+                pods.push(Pod::new(
+                    "Roots",
+                    roots.iter().map(|r| format!("{var} = {}", to_pretty(r))).collect::<Vec<_>>(),
+                ));
+            }
+            if let Ok(d) = differentiate(expr, &var) {
+                pods.push(Pod::new(format!("Derivative (d/d{var})"), to_pretty(&d)).with_latex(to_latex(&d)));
+            }
+            if let Ok(iv) = integrate(expr, &var) {
+                let s = format!("{} + C", to_pretty(&iv));
+                pods.push(Pod::new(format!("Indefinite Integral (∫ d{var})"), s).with_latex(format!("{} + C", to_latex(&iv))));
+            }
+        }
+
+        // 4. Matrix auto-properties pod
+        if let Expr::Matrix(rows) = expr {
+            let mval = Value::Array(
+                rows.iter()
+                    .map(|r| Value::Array(r.iter().map(|c| json!(to_pretty(c))).collect()))
+                    .collect(),
+            );
+            if let Ok(dmat) = linalg::parse_f64_matrix(&mval) {
+                pods.push(Pod::new("Matrix Properties", linalg::matrix_properties(&dmat)));
+            }
+        }
+    }
+
+    let mut resp = KernelResponse::ok("wolfram", "eval", pretty.as_str())
+        .with_input(input)
+        .with_exact(pretty.as_str())
+        .with_latex(latex)
+        .with_wolfram(wolfram)
+        .with_pods(pods)
+        .with_session_ref(sref)
+        .with_elapsed(start);
+    if let Some(a) = approx {
+        resp = resp.with_approx(a);
+    }
+    resp
+}
