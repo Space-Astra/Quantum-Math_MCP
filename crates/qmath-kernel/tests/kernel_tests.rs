@@ -101,6 +101,7 @@ fn test_algebra_and_equations() {
     }));
     assert!(sys.ok, "err: {:?}", sys.error);
     let sol = &sys.result.unwrap()["solution"];
+    assert_eq!(sol["x"]["is_exact"], true);
     assert_eq!(sol["x"]["exact"].as_str().unwrap(), "2");
     assert_eq!(sol["y"]["exact"].as_str().unwrap(), "1");
 
@@ -412,4 +413,121 @@ fn test_safety_guards_caching_quantum_trace_and_zeta() {
     let z4_expected = std::f64::consts::PI.powi(4) / 90.0;
     assert!((riemann_zeta_f64(2.0) - z2_expected).abs() < 1e-12);
     assert!((riemann_zeta_f64(4.0) - z4_expected).abs() < 1e-12);
+}
+
+#[test]
+fn test_scientific_bigint_exact_cubic_honest_approx_and_exact_eigen() {
+    use num_complex::Complex64;
+    use qmath_kernel::cas::parser::parse_expr;
+    use std::collections::HashMap;
+
+    let k = QuantumMathKernel::new();
+
+    // 1. factor_int accepts exact integer scientific-notation strings, rejects non-integers & huge JSON floats
+    let f_sci = k.dispatch("number_theory", &json!({ "operation": "factor_int", "n": "1.23e28" }));
+    assert!(f_sci.ok, "1.23e28 err: {:?}", f_sci.error);
+    let f_sci_r = f_sci.result.unwrap();
+    assert_eq!(f_sci_r["n"].as_str().unwrap(), "12300000000000000000000000000");
+
+    let f_1e6 = k.dispatch("number_theory", &json!({ "operation": "factor_int", "n": "1e6" }));
+    assert!(f_1e6.ok, "1e6 err: {:?}", f_1e6.error);
+    assert_eq!(f_1e6.result.unwrap()["pretty"], "2^6 * 5^6");
+
+    let f_neg = k.dispatch("number_theory", &json!({ "operation": "factor_int", "n": "-2.5e2" }));
+    assert!(f_neg.ok, "-2.5e2 err: {:?}", f_neg.error);
+
+    let f_nonint = k.dispatch("number_theory", &json!({ "operation": "factor_int", "n": "1.23e1" }));
+    assert!(!f_nonint.ok);
+
+    let f_json_float = k.dispatch("number_theory", &json!({ "operation": "factor_int", "n": 1.23e28 }));
+    assert!(!f_json_float.ok);
+
+    // 2. Exact cubic: x^3 - 2 = 0 (pure cube)
+    let c1 = k.dispatch("equation_solve", &json!({ "operation": "solve", "equation": "x^3 - 2 = 0", "variable": "x" }));
+    assert!(c1.ok, "c1 err: {:?}", c1.error);
+    let c1r = c1.result.unwrap();
+    assert_eq!(c1r["all_exact"], true);
+    let c1_sols = c1r["solutions"].as_array().unwrap();
+    assert_eq!(c1_sols.len(), 3);
+    assert!(c1_sols.iter().all(|s| s["is_exact"] == true && s["exact"].is_string()));
+    let mut found_cbrt2 = false;
+    for s in c1_sols {
+        let e = parse_expr(s["exact"].as_str().unwrap()).unwrap();
+        let z = e.eval_complex(&HashMap::new()).unwrap();
+        let res = z * z * z - Complex64::new(2.0, 0.0);
+        assert!(res.norm() < 1e-10, "root {} failed x^3-2=0: {res}", s["exact"]);
+        if (z.re - 2.0_f64.cbrt()).abs() < 1e-10 && z.im.abs() < 1e-10 {
+            found_cbrt2 = true;
+        }
+    }
+    assert!(found_cbrt2);
+
+    // 3. Exact Cardano cubic: x^3 + x - 1 = 0
+    let c2 = k.dispatch("equation_solve", &json!({ "operation": "solve", "equation": "x^3 + x - 1 = 0", "variable": "x" }));
+    assert!(c2.ok, "c2 err: {:?}", c2.error);
+    let c2r = c2.result.unwrap();
+    assert_eq!(c2r["all_exact"], true);
+    for s in c2r["solutions"].as_array().unwrap() {
+        assert_eq!(s["is_exact"], true);
+        let e = parse_expr(s["exact"].as_str().unwrap()).unwrap();
+        let z = e.eval_complex(&HashMap::new()).unwrap();
+        let res = z * z * z + z - Complex64::new(1.0, 0.0);
+        assert!(res.norm() < 1e-10, "root {} failed x^3+x-1=0: {res}", s["exact"]);
+    }
+
+    // 4. Exact Viète casus irreducibilis cubic: x^3 - 3*x + 1 = 0 (3 real roots)
+    let c3 = k.dispatch("equation_solve", &json!({ "operation": "solve", "equation": "x^3 - 3*x + 1 = 0", "variable": "x" }));
+    assert!(c3.ok, "c3 err: {:?}", c3.error);
+    let c3r = c3.result.unwrap();
+    assert_eq!(c3r["all_exact"], true);
+    let c3_sols = c3r["solutions"].as_array().unwrap();
+    assert_eq!(c3_sols.len(), 3);
+    for s in c3_sols {
+        assert_eq!(s["is_exact"], true);
+        let e = parse_expr(s["exact"].as_str().unwrap()).unwrap();
+        let z = e.eval_complex(&HashMap::new()).unwrap();
+        assert!(z.im.abs() < 1e-10, "expected real root, got {z}");
+        let res = z.re.powi(3) - 3.0 * z.re + 1.0;
+        assert!(res.abs() < 1e-10, "root {} failed x^3-3x+1=0: {res}", s["exact"]);
+    }
+
+    // 5. Irreducible quintic: x^5 - x - 1 = 0 -> honest numerical marking (exact = null, is_exact = false)
+    let q5 = k.dispatch("equation_solve", &json!({ "operation": "solve", "equation": "x^5 - x - 1 = 0", "variable": "x" }));
+    assert!(q5.ok, "q5 err: {:?}", q5.error);
+    assert!(!q5.warnings.is_empty());
+    let q5r = q5.result.unwrap();
+    assert_eq!(q5r["all_exact"], false);
+    for s in q5r["solutions"].as_array().unwrap() {
+        assert_eq!(s["is_exact"], false);
+        assert!(s["exact"].is_null());
+        assert!(s["approx"].is_string());
+    }
+
+    // 6. Exact algebraic eigen on [[2,1,2],[1,2,2],[2,2,1]] -> exact eigenvalues -1, 1, 5 (NOT 4.999999999999999)
+    let e1 = k.dispatch("linear_algebra", &json!({
+        "operation": "eigen",
+        "matrix": [[2, 1, 2], [1, 2, 2], [2, 2, 1]],
+    }));
+    assert!(e1.ok, "e1 err: {:?}", e1.error);
+    let e1r = e1.result.unwrap();
+    assert_eq!(e1r["is_exact"], true);
+    assert_eq!(e1r["method"], "exact_algebraic");
+    let evs = e1r["eigenvalues"].as_array().unwrap();
+    assert!(evs.iter().any(|v| v == "5"), "expected exact '5', got {evs:?}");
+    assert!(evs.iter().any(|v| v == "1"), "expected exact '1', got {evs:?}");
+    assert!(evs.iter().any(|v| v == "-1"), "expected exact '-1', got {evs:?}");
+    assert!(e1r["eigenvalues_exact"].is_array());
+    assert_eq!(e1r["eigenvectors_exact"].as_array().unwrap().len(), 3);
+    assert!(e1r["eigenvalues_approx"].is_array());
+
+    // 7. Exact quadratic irrational eigenvalues on [[1,1],[1,2]] -> (3 ± sqrt(5))/2
+    let e2 = k.dispatch("linear_algebra", &json!({
+        "operation": "eigen",
+        "matrix": [[1, 1], [1, 2]],
+    }));
+    assert!(e2.ok, "e2 err: {:?}", e2.error);
+    let e2r = e2.result.unwrap();
+    assert_eq!(e2r["is_exact"], true);
+    let ev2_s = serde_json::to_string(&e2r["eigenvalues"]).unwrap();
+    assert!(ev2_s.contains("sqrt(5)"), "expected radical eigenvalues, got {ev2_s}");
 }

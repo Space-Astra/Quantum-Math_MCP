@@ -12,6 +12,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use serde_json::{Value, json};
 
 use crate::cas::expr::{Expr, format_f64_clean};
+use crate::cas::format::{to_latex, to_pretty, to_wolfram};
 use crate::cas::parser::{float_to_rational, parse_expr};
 use crate::cas::simplify::{Poly, simplify};
 use crate::response::f64_to_json;
@@ -419,7 +420,10 @@ pub fn eigen_analysis(a: &DMatrix<f64>) -> MathResult<Value> {
         let vecs = f64_matrix_to_json(&eig.eigenvectors);
         return Ok(json!({
             "symmetric": true,
+            "is_exact": false,
+            "method": "numeric_floating_point",
             "eigenvalues": vals,
+            "eigenvalues_approx": vals,
             "eigenvectors_columns": vecs,
         }));
     }
@@ -456,9 +460,96 @@ pub fn eigen_analysis(a: &DMatrix<f64>) -> MathResult<Value> {
 
     Ok(json!({
         "symmetric": false,
+        "is_exact": false,
+        "method": "numeric_floating_point",
         "eigenvalues": formatted,
+        "eigenvalues_approx": formatted,
         "real_eigenvectors": real_evecs,
     }))
+}
+
+/// Exact algebraic eigenvalue/eigenvector analysis over Q paired with numeric eigendecomposition.
+pub fn exact_eigen_analysis(rm: &[Vec<BigRational>], numeric_a: &DMatrix<f64>) -> MathResult<Value> {
+    let mut num_val = eigen_analysis(numeric_a)?;
+    let n = rm.len();
+    if n == 0 || n > 8 || rm[0].len() != n {
+        return Ok(num_val);
+    }
+
+    let (char_poly, char_expr) = exact_charpoly(rm, "lambda")?;
+    let (_, factors) = char_poly.factor_over_q();
+    let mut all_exact = true;
+    let mut exact_eigs = Vec::new();
+    let mut exact_flat_strings = Vec::new();
+    let mut exact_evecs = Vec::new();
+
+    for (fp, mult) in factors {
+        let fp_expr = fp.to_expr("lambda");
+        let Ok((roots, _)) = crate::cas::solve::solve_equation(&fp_expr, "lambda") else {
+            all_exact = false;
+            continue;
+        };
+        for r in roots {
+            let is_ex = r.is_exact();
+            if !is_ex {
+                all_exact = false;
+            }
+            let pretty = to_pretty(&r);
+            if is_ex {
+                for _ in 0..mult {
+                    exact_flat_strings.push(Value::String(pretty.clone()));
+                }
+            }
+            exact_eigs.push(json!({
+                "value": if is_ex { json!(pretty) } else { Value::Null },
+                "approx": if is_ex { json!(r.try_approx_string()) } else { json!(pretty) },
+                "latex": to_latex(&r),
+                "wolfram": to_wolfram(&r),
+                "multiplicity": mult,
+                "is_exact": is_ex,
+            }));
+
+            if let Some(lam) = r.as_rational() {
+                let mut shifted = rm.to_vec();
+                for (i, row) in shifted.iter_mut().enumerate().take(n) {
+                    row[i] -= lam;
+                }
+                let basis = exact_nullspace(&shifted);
+                if !basis.is_empty() {
+                    let fmt_basis: Vec<Vec<String>> = basis
+                        .into_iter()
+                        .map(|v| v.iter().map(ToString::to_string).collect())
+                        .collect();
+                    exact_evecs.push(json!({
+                        "eigenvalue": lam.to_string(),
+                        "basis": fmt_basis,
+                    }));
+                }
+            }
+        }
+    }
+
+    if let Some(obj) = num_val.as_object_mut() {
+        obj.insert("characteristic_polynomial".into(), json!(to_pretty(&char_expr)));
+        obj.insert("is_exact".into(), json!(all_exact));
+        obj.insert(
+            "method".into(),
+            json!(if all_exact {
+                "exact_algebraic"
+            } else {
+                "mixed_or_numeric_floating_point"
+            }),
+        );
+        obj.insert(
+            "eigenvalues_exact".into(),
+            if all_exact { json!(exact_eigs) } else { Value::Null },
+        );
+        obj.insert("eigenvectors_exact".into(), json!(exact_evecs));
+        if all_exact {
+            obj.insert("eigenvalues".into(), Value::Array(exact_flat_strings));
+        }
+    }
+    Ok(num_val)
 }
 
 /// Inspect matrix mathematical properties (symmetric, skew-symmetric, orthogonal, PD, PSD, invertible, norms, condition number).
@@ -645,7 +736,13 @@ pub fn dispatch_linalg(op: &str, params: &Value) -> MathResult<Value> {
         }
         "eigen" | "eigenvalues" => {
             let a = parse_f64_matrix(&params["matrix"])?;
-            eigen_analysis(&a)
+            if a.nrows() <= 8
+                && let Ok(rm) = parse_rat_matrix(&params["matrix"])
+            {
+                exact_eigen_analysis(&rm, &a)
+            } else {
+                eigen_analysis(&a)
+            }
         }
         "charpoly" => {
             let rm = parse_rat_matrix(&params["matrix"])?;

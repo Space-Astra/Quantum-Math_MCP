@@ -229,6 +229,18 @@ impl Expr {
         }
     }
 
+    /// Returns true if the expression contains no floating-point approximations.
+    pub fn is_exact(&self) -> bool {
+        match self {
+            Expr::Float(_) => false,
+            Expr::Rat(_) | Expr::Const(_) | Expr::Sym(_) => true,
+            Expr::Add(xs) | Expr::Mul(xs) | Expr::List(xs) => xs.iter().all(Expr::is_exact),
+            Expr::Pow(a, b) | Expr::Rel(_, a, b) => a.is_exact() && b.is_exact(),
+            Expr::Call(_, args) => args.iter().all(Expr::is_exact),
+            Expr::Matrix(rows) => rows.iter().all(|r| r.iter().all(Expr::is_exact)),
+        }
+    }
+
     pub fn is_neg_one(&self) -> bool {
         match self {
             Expr::Rat(r) => r == &BigRational::from_integer(BigInt::from(-1)),

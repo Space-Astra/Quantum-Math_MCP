@@ -163,10 +163,13 @@ fn solve_polynomial(poly: &Poly, var: &str, steps: &mut Vec<String>) -> MathResu
                         let a = Expr::Rat(fp.coeffs[2].clone());
                         roots.extend(solve_symbolic_quadratic(&a, &b, &c, var, steps)?);
                     }
+                    3 => {
+                        roots.extend(solve_cubic_exact(&fp, var, steps)?);
+                    }
                     _ => {
-                        // Irreducible degree >= 3 over Q: find all complex roots via Durand-Kerner!
+                        // Irreducible degree >= 4 over Q: find all complex roots via Durand-Kerner!
                         steps.push(format!(
-                            "Solving irreducible degree-{} factor numerically via Durand-Kerner all-roots algorithm.",
+                            "Solving irreducible degree-{} factor numerically via Durand-Kerner all-roots algorithm (approximate, is_exact = false).",
                             fp.degree()
                         ));
                         for z in poly_complex_roots_durand_kerner(&fp) {
@@ -387,13 +390,135 @@ pub fn poly_complex_roots_durand_kerner(poly: &Poly) -> Vec<Complex64> {
     roots
 }
 
+fn real_cbrt(expr: Expr, is_negative: bool) -> Expr {
+    if expr.is_zero() {
+        return Expr::zero();
+    }
+    if is_negative {
+        let pos = simplify(&Expr::neg(expr));
+        simplify(&Expr::neg(Expr::pow(pos, Expr::rat(1, 3))))
+    } else {
+        simplify(&Expr::pow(expr, Expr::rat(1, 3)))
+    }
+}
+
+/// Exact symbolic closed-form solver for rational cubic polynomials (Cardano & Viète).
+fn solve_cubic_exact(fp: &Poly, var: &str, steps: &mut Vec<String>) -> MathResult<Vec<Expr>> {
+    let d = &fp.coeffs[0];
+    let c = &fp.coeffs[1];
+    let b = &fp.coeffs[2];
+    let a = &fp.coeffs[3];
+    let two = BigRational::from_integer(BigInt::from(2));
+    let three = BigRational::from_integer(BigInt::from(3));
+    let nine = BigRational::from_integer(BigInt::from(9));
+    let twenty_seven = BigRational::from_integer(BigInt::from(27));
+
+    // Depressed cubic: x = t + shift, t^3 + p*t + q = 0
+    let shift = -b / (&three * a);
+    let p = (&three * a * c - b * b) / (&three * a * a);
+    let q = (&two * b * b * b - &nine * a * b * c + &twenty_seven * a * a * d)
+        / (&twenty_seven * a * a * a);
+    let half_q = &q / &two;
+    let p_over_3 = &p / &three;
+    let disc = &half_q * &half_q + &p_over_3 * &p_over_3 * &p_over_3;
+
+    let shift_e = Expr::Rat(shift.clone());
+    if p.is_zero() {
+        steps.push(format!("Solved cubic in {var} exactly (pure cube form)."));
+        let neg_q = -q;
+        let r = real_cbrt(Expr::Rat(neg_q.clone()), neg_q.is_negative());
+        let r1 = simplify(&Expr::add(r.clone(), shift_e.clone()));
+        let re_p = simplify(&Expr::mul(Expr::rat(-1, 2), r.clone()));
+        let im_p = simplify(&Expr::Mul(vec![
+            Expr::rat(1, 2),
+            Expr::sqrt(Expr::int(3)),
+            r,
+            Expr::Const(MathConst::I),
+        ]));
+        let r2 = simplify(&Expr::Add(vec![re_p.clone(), im_p.clone(), shift_e.clone()]));
+        let r3 = simplify(&Expr::Add(vec![re_p, Expr::neg(im_p), shift_e]));
+        return Ok(vec![r1, r2, r3]);
+    }
+
+    if disc.is_positive() {
+        steps.push(format!(
+            "Solved cubic in {var} exactly via Cardano's formula (1 real, 2 complex conjugate roots)."
+        ));
+        let sqrt_d = simplify(&Expr::sqrt(Expr::Rat(disc)));
+        let neg_half_q = -half_q;
+        let u_neg = neg_half_q.is_negative() && p_over_3.is_negative();
+        let v_neg = !neg_half_q.is_positive() || p_over_3.is_positive();
+        let u = real_cbrt(
+            simplify(&Expr::add(Expr::Rat(neg_half_q.clone()), sqrt_d.clone())),
+            u_neg,
+        );
+        let v = real_cbrt(
+            simplify(&Expr::sub(Expr::Rat(neg_half_q), sqrt_d)),
+            v_neg,
+        );
+        let t1 = simplify(&Expr::add(u.clone(), v.clone()));
+        let re_p = simplify(&Expr::mul(Expr::rat(-1, 2), t1.clone()));
+        let im_p = simplify(&Expr::Mul(vec![
+            Expr::rat(1, 2),
+            Expr::sqrt(Expr::int(3)),
+            Expr::sub(u, v),
+            Expr::Const(MathConst::I),
+        ]));
+        let r1 = simplify(&Expr::add(t1, shift_e.clone()));
+        let r2 = simplify(&Expr::Add(vec![re_p.clone(), im_p.clone(), shift_e.clone()]));
+        let r3 = simplify(&Expr::Add(vec![re_p, Expr::neg(im_p), shift_e]));
+        return Ok(vec![r1, r2, r3]);
+    }
+
+    if disc.is_negative() {
+        steps.push(format!(
+            "Solved casus irreducibilis cubic in {var} exactly via Viète's trigonometric formula (3 real roots)."
+        ));
+        let neg_p_over_3 = -p_over_3;
+        let amp = simplify(&Expr::mul(
+            Expr::int(2),
+            Expr::sqrt(Expr::Rat(neg_p_over_3.clone())),
+        ));
+        let cos_coeff = (&q * &three) / (&p * &two);
+        let cos_arg = simplify(&Expr::mul(
+            Expr::Rat(cos_coeff),
+            Expr::sqrt(Expr::Rat(neg_p_over_3.recip())),
+        ));
+        let theta = Expr::call("acos", vec![cos_arg]);
+        let mut roots = Vec::with_capacity(3);
+        for k in [0i64, 1, 2] {
+            let angle = if k == 0 {
+                Expr::div(theta.clone(), Expr::int(3))
+            } else {
+                Expr::div(
+                    Expr::sub(
+                        theta.clone(),
+                        Expr::mul(Expr::int(2 * k), Expr::Const(MathConst::Pi)),
+                    ),
+                    Expr::int(3),
+                )
+            };
+            roots.push(simplify(&Expr::add(
+                Expr::mul(amp.clone(), Expr::call("cos", vec![angle])),
+                shift_e.clone(),
+            )));
+        }
+        return Ok(roots);
+    }
+
+    // disc == 0 (defensive fallback for multiple roots)
+    steps.push(format!("Solved degenerate cubic in {var} exactly (discriminant = 0)."));
+    let t1 = (&three * &q) / &p;
+    let t2 = (-&three * &q) / (&two * &p);
+    Ok(vec![
+        simplify(&Expr::add(Expr::Rat(t1), shift_e.clone())),
+        simplify(&Expr::add(Expr::Rat(t2), shift_e)),
+    ])
+}
+
 fn complex_to_expr(z: Complex64) -> Expr {
     if z.im.abs() < 1e-10 * (1.0 + z.re.abs()) {
-        if (z.re - z.re.round()).abs() < 1e-10 {
-            Expr::int(z.re.round() as i64)
-        } else {
-            Expr::float(z.re)
-        }
+        Expr::float(z.re)
     } else if z.re.abs() < 1e-10 * z.im.abs() {
         simplify(&Expr::mul(Expr::float(z.im), Expr::Const(MathConst::I)))
     } else {
@@ -484,7 +609,7 @@ pub fn solve_system(
             aug[i][j] = rij.clone();
             reconstructed = simplify(&Expr::add(reconstructed, Expr::mul(df, Expr::sym(v))));
         }
-        if !simplify(&Expr::sub(expand(f), expand(&reconstructed))).is_zero() {
+        if !expand(&Expr::sub(f.clone(), reconstructed)).is_zero() {
             is_rat_linear = false;
             break;
         }

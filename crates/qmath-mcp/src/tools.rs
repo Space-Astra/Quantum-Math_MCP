@@ -66,7 +66,7 @@ pub fn list_tools_json() -> &'static [Value] {
         }),
         json!({
             "name": "equation_solve",
-            "description": "Solve algebraic/transcendental equations (with step-by-step derivations), linear & nonlinear systems, numerical multi-root interval scanning (nsolve), univariate rational/polynomial inequalities (interval notation), linear Diophantine equations (ax + by = c over Z), and modular congruences (ax ≡ b mod m).",
+            "description": "Solve algebraic/transcendental equations (exact closed-form linear, quadratic, and Cardano/Viète cubic roots over Q; honest is_exact=false & exact=null for degree >= 4 Durand-Kerner approximations), linear & nonlinear systems, numerical multi-root interval scanning (nsolve), univariate rational/polynomial inequalities (interval notation), linear Diophantine equations (ax + by = c over Z), and modular congruences (ax ≡ b mod m).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -204,7 +204,7 @@ pub fn list_tools_json() -> &'static [Value] {
         }),
         json!({
             "name": "linear_algebra",
-            "description": "Dual Exact-BigRational and High-Speed nalgebra Linear Algebra engine: exact determinant, trace, rank, RREF (with step-by-step row operations!), inverse, pseudoinverse, nullspace, columnspace, Ax=b & least squares, eigenvalues/eigenvectors, exact Faddeev-LeVerrier characteristic polynomial, SVD, QR, LU, Cholesky, Padé matrix exponential, matrix power, multiplication, Kronecker product, Gram-Schmidt, transpose, norms & properties.",
+            "description": "Dual Exact-BigRational and High-Speed nalgebra Linear Algebra engine: exact determinant, trace, rank, RREF (with step-by-step row operations!), inverse, pseudoinverse, nullspace, columnspace, Ax=b & least squares, dual exact-algebraic + numeric eigen (`eigenvalues_exact`, `eigenvectors_exact`, `eigenvalues_approx`, `is_exact`), exact Faddeev-LeVerrier characteristic polynomial, SVD, QR, LU, Cholesky, Padé matrix exponential, matrix power, multiplication, Kronecker product, Gram-Schmidt, transpose, norms & properties.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -257,7 +257,7 @@ pub fn list_tools_json() -> &'static [Value] {
                         "type": "string",
                         "enum": ["is_prime", "factor_int", "divisors", "totient", "mobius", "next_prime", "prime_range", "prime_pi", "nth_prime", "gcd_lcm", "extended_gcd", "crt", "mod_pow", "mod_inv", "jacobi", "discrete_log", "combinatorics"]
                     },
-                    "n": { "type": ["integer", "string"] },
+                    "n": { "type": ["integer", "string"], "description": "Exact integer or integer string (supports scientific integer notation like \"1.23e28\")." },
                     "k": { "type": "integer" },
                     "a": { "type": ["integer", "string"] },
                     "b": { "type": ["integer", "string"] },

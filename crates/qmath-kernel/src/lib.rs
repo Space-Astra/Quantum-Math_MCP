@@ -311,16 +311,26 @@ impl QuantumMathKernel {
                 let eq = self.parse_with_session(eq_s, sname)?;
                 let var = args["variable"].as_str().map(String::from).or_else(|| eq.free_symbols().into_iter().next()).unwrap_or_else(|| "x".into());
                 let (sols, steps) = solve_equation(&eq, &var)?;
-                let list: Vec<Value> = sols.iter().map(|s| json!({
-                    "exact": to_pretty(s),
-                    "approx": s.try_approx_string(),
-                    "latex": to_latex(s),
-                    "wolfram": to_wolfram(s),
-                })).collect();
-                Ok(KernelResponse::ok("equations", op, json!({ "variable": var, "solutions": list }))
+                let all_exact = sols.iter().all(Expr::is_exact);
+                let list: Vec<Value> = sols.iter().map(|s| {
+                    let exact_flag = s.is_exact();
+                    let pretty = to_pretty(s);
+                    json!({
+                        "is_exact": exact_flag,
+                        "exact": if exact_flag { json!(pretty) } else { Value::Null },
+                        "approx": if exact_flag { json!(s.try_approx_string()) } else { json!(pretty) },
+                        "latex": to_latex(s),
+                        "wolfram": to_wolfram(s),
+                    })
+                }).collect();
+                let mut resp = KernelResponse::ok("equations", op, json!({ "variable": var, "all_exact": all_exact, "solutions": list }))
                     .with_input(eq_s)
                     .with_steps(steps)
-                    .with_elapsed(start))
+                    .with_elapsed(start);
+                if !all_exact {
+                    resp = resp.with_warning("Contains numerical root approximations (exact = null, is_exact = false).");
+                }
+                Ok(resp)
             }
             "solve_system" => {
                 let eq_arr = args["equations"].as_array().ok_or_else(|| MathError::Parse("Provide 'equations' string array.".into()))?;
@@ -335,12 +345,24 @@ impl QuantumMathKernel {
                     .as_array()
                     .map(|a| a.iter().filter_map(Value::as_f64).collect());
                 let (sols, steps) = solve_system(&eqs, &vars, guess.as_deref())?;
-                let formatted: HashMap<String, Value> = sols.into_iter().map(|(k, v)| (k, json!({
-                    "exact": to_pretty(&v),
-                    "approx": v.try_approx_string(),
-                    "latex": to_latex(&v),
-                }))).collect();
-                Ok(KernelResponse::ok("equations", op, json!({ "solution": formatted })).with_steps(steps).with_elapsed(start))
+                let all_exact = sols.values().all(Expr::is_exact);
+                let formatted: HashMap<String, Value> = sols.into_iter().map(|(k, v)| {
+                    let exact_flag = v.is_exact();
+                    let pretty = to_pretty(&v);
+                    (k, json!({
+                        "is_exact": exact_flag,
+                        "exact": if exact_flag { json!(pretty) } else { Value::Null },
+                        "approx": if exact_flag { json!(v.try_approx_string()) } else { json!(pretty) },
+                        "latex": to_latex(&v),
+                    }))
+                }).collect();
+                let mut resp = KernelResponse::ok("equations", op, json!({ "all_exact": all_exact, "solution": formatted }))
+                    .with_steps(steps)
+                    .with_elapsed(start);
+                if !all_exact {
+                    resp = resp.with_warning("Contains numerical root approximations (exact = null, is_exact = false).");
+                }
+                Ok(resp)
             }
             "nsolve" => {
                 let eq_s = args["equation"].as_str().or_else(|| args["expression"].as_str()).ok_or_else(|| MathError::Parse("Provide 'equation'.".into()))?;

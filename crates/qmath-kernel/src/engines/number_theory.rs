@@ -20,13 +20,116 @@ pub fn parse_bigint(v: &Value) -> MathResult<BigInt> {
     if let Some(u) = v.as_u64() {
         return Ok(BigInt::from(u));
     }
+    if let Some(f) = v.as_f64() {
+        if !f.is_finite() || f.fract() != 0.0 {
+            return Err(MathError::Parse(format!("Expected exact integer value, got {v}.")));
+        }
+        if f.abs() > 9_007_199_254_740_991.0 {
+            return Err(MathError::Parse(format!(
+                "JSON floating-point number {v} exceeds exact 53-bit integer precision; pass large integers as a string (e.g. \"1.23e28\" or full digits)."
+            )));
+        }
+        return Ok(BigInt::from(f as i64));
+    }
     if let Some(s) = v.as_str() {
-        return s
-            .trim()
-            .parse::<BigInt>()
-            .map_err(|_| MathError::Parse(format!("Invalid integer '{s}'.")));
+        return parse_bigint_str(s);
     }
     Err(MathError::Parse(format!("Expected integer value, got {v}.")))
+}
+
+fn parse_bigint_str(raw: &str) -> MathResult<BigInt> {
+    let cleaned = raw.trim().replace('_', "");
+    if cleaned.is_empty() {
+        return Err(MathError::Parse("Integer string cannot be empty.".into()));
+    }
+    let (negative, rest) = if let Some(r) = cleaned.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = cleaned.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, cleaned.as_str())
+    };
+    if rest.is_empty() {
+        return Err(MathError::Parse(format!("Invalid integer '{raw}'.")));
+    }
+
+    let (mantissa, exp) = if let Some((m, e_str)) = rest.split_once(['e', 'E']) {
+        let e = e_str
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| MathError::Parse(format!("Invalid exponent in integer '{raw}'.")))?;
+        if e.abs() > 10_000 {
+            return Err(MathError::Safety(format!(
+                "Exponent {e} in '{raw}' exceeds safety limit (10000)."
+            )));
+        }
+        (m, e)
+    } else {
+        (rest, 0i64)
+    };
+
+    if mantissa.is_empty() {
+        return Err(MathError::Parse(format!("Invalid integer '{raw}'.")));
+    }
+
+    let (int_part, frac_part_raw) = if let Some((ip, fp)) = mantissa.split_once('.') {
+        if fp.contains('.') {
+            return Err(MathError::Parse(format!("Invalid integer '{raw}'.")));
+        }
+        (ip, fp)
+    } else {
+        (mantissa, "")
+    };
+
+    if (int_part.is_empty() && frac_part_raw.is_empty())
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part_raw.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(MathError::Parse(format!("Invalid integer '{raw}'.")));
+    }
+
+    let frac_part = frac_part_raw.trim_end_matches('0');
+    let shift = exp - (frac_part.len() as i64);
+
+    let mut digits = if shift < 0 {
+        if !frac_part.is_empty() {
+            return Err(MathError::Parse(format!("'{raw}' is not an exact integer.")));
+        }
+        let drop_zeros = (-shift) as usize;
+        if int_part.len() <= drop_zeros
+            || !int_part.as_bytes()[int_part.len() - drop_zeros..]
+                .iter()
+                .all(|&b| b == b'0')
+        {
+            return Err(MathError::Parse(format!("'{raw}' is not an exact integer.")));
+        }
+        int_part[..int_part.len() - drop_zeros].to_string()
+    } else {
+        let extra = shift as usize;
+        if int_part.len() + frac_part.len() + extra > 10_000 {
+            return Err(MathError::Safety(format!(
+                "Integer '{raw}' exceeds 10000-digit safety limit."
+            )));
+        }
+        let mut s = String::with_capacity(int_part.len() + frac_part.len() + extra);
+        s.push_str(int_part);
+        s.push_str(frac_part);
+        s.extend(std::iter::repeat_n('0', extra));
+        s
+    };
+
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Ok(BigInt::zero());
+    }
+    if negative {
+        digits = format!("-{trimmed}");
+    } else {
+        digits = trimmed.to_string();
+    }
+    digits
+        .parse::<BigInt>()
+        .map_err(|_| MathError::Parse(format!("Invalid integer '{raw}'.")))
 }
 
 /// Fast modular exponentiation base^exp mod m for BigInt.

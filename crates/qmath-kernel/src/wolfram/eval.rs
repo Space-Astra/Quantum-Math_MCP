@@ -342,9 +342,20 @@ fn eval_wolfram_call(
                 .or_else(|| eq.free_symbols().into_iter().next())
                 .unwrap_or_else(|| "x".into());
             let (sols, steps) = solve_equation(&eq, &var)?;
+            let all_exact = sols.iter().all(Expr::is_exact);
             let sol_json: Vec<Value> = sols
                 .iter()
-                .map(|s| json!({ "exact": to_pretty(s), "approx": s.try_approx_string(), "latex": to_latex(s), "wolfram": format!("{var} -> {}", to_wolfram(s)) }))
+                .map(|s| {
+                    let exact_flag = s.is_exact();
+                    let pretty = to_pretty(s);
+                    json!({
+                        "is_exact": exact_flag,
+                        "exact": if exact_flag { json!(pretty) } else { Value::Null },
+                        "approx": if exact_flag { json!(s.try_approx_string()) } else { json!(pretty) },
+                        "latex": to_latex(s),
+                        "wolfram": format!("{var} -> {}", to_wolfram(s)),
+                    })
+                })
                 .collect();
             let wf = format!(
                 "{{{}}}",
@@ -353,7 +364,7 @@ fn eval_wolfram_call(
             let ltx = sols.iter().map(|s| format!("{var} = {}", to_latex(s))).collect::<Vec<_>>().join(r",\; ");
             Ok(EvalResult::Structured {
                 summary: sols.iter().map(|s| format!("{var} = {}", to_pretty(s))).collect::<Vec<_>>().join(", "),
-                data: json!({ "variable": var, "solutions": sol_json, "steps": steps }),
+                data: json!({ "variable": var, "all_exact": all_exact, "solutions": sol_json, "steps": steps }),
                 pods: vec![
                     Pod::new("Solutions", sol_json).with_latex(ltx.clone()).with_wolfram(wf.clone()),
                     Pod::new("Steps", steps),
