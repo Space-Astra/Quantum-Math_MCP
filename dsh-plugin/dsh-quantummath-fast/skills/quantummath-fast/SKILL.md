@@ -1,0 +1,43 @@
+---
+name: quantummath-fast
+description: >-
+  当在 DeepSeek Harness 中需要高速、低 Token 调用 QuantumMath-MCP（35 个纯 Rust 数学/形式化验证/Lean 4/跨学科工具）时使用本技能，配合 `dsh-quantummath-fast` 插件的 `qm_eval`、`qm_batch`、`qm_call` 与 LRU 缓存。
+---
+
+# QuantumMath Fast 调用技能（`dsh-quantummath-fast`）
+
+本技能配合 `dsh-quantummath-fast` 插件，将 **35 个延迟加载的 MCP Schema（~12k tokens）** 收敛为 **3 个常驻极简原生工具（~500 tokens）**，通过**热常驻 stdio 进程 + 4 线程并发复用 + 纯调用 LRU 缓存 + `compact` 输出裁剪**把日常端到端延迟压到 **0.5–2 ms（缓存命中 < 0.05 ms）**。
+
+## 1. 极速路由决策表
+
+| 场景 | 首选工具 | 原因 |
+| :--- | :--- | :--- |
+| 单条 Wolfram / LaTeX / 标准数学求值 | `qm_eval` | 默认 `pods: false` 省 ~65% Token，自动走 LRU 缓存 |
+| 2 个以上**互相独立**的计算/证明 | `qm_batch(mode="parallel")` | **1 轮 LLM 往返**并发打进 4-worker Rust 池，省去多轮思考等待 |
+| 多步**有状态推导**（定义变量 → 复用 → 求解） | `qm_batch(mode="pipeline", session="...")` | 共享命名会话，顺序执行且跳过缓存避免脏读 |
+| 调用任意 35 个领域工具 | `qm_call(tool, operation, args)` | 直达目标引擎，免去 `tool_search` |
+| 需要**内联 PNG 图片**返回给视觉模型 | 直接调用原生 MCP `math_plot` | `qm_call` 会返回 `has_image: true` 提示，不把 base64 塞进文本 Token |
+| 用户只想直接算一眼/看服务健康度 | 斜杠命令 `/qm`、`/qm-status`、`/qm-bench` | **0 LLM Token** |
+
+## 2. 省 Token 与高吞吐铁律
+
+1. **先合并，再调用**：遇到多问数学题、跨学科交叉验证或批量数值扫描，一律打包进一次 `qm_batch`（上限 32 条）。
+2. **默认 `pods: false` + `compact: true`**：只有用户明确要求展示分步 Pods / 多种衍生形态时才设 `pods: true`。
+3. **善用 `timeout_ms` 与 `max_conflicts`**：复杂 `smt_bv` 或高维数值求解可显式传较小 `timeout_ms`（如 `3000`）避免拖慢批量任务。
+4. **跳过缓存的场景**：含会话状态、`=` 赋值、`%` 引用、或需要强制重算时传 `nocache: true`（插件已自动跳过 `session_manage`、`lean_prove`、`math_plot` 及带 `session` 的调用）。
+
+## 3. 精确性与诚实性护栏（必查字段）
+
+- **`equation_solve` / `wolfram_eval`**：先看 `is_exact` / `all_exact`。不可约高次数值根会给出 `is_exact: false`、`exact: null`、`approx: "..."`，**严禁把数值近似当精确代数解**。
+- **`linear_algebra` (`eigen`)**：同时区分 `eigenvalues_exact` / `eigenvectors_exact` 与浮点 `eigenvalues_approx`（如精确值 `5` vs 浮点 `4.999999999999999`）。
+- **`formal_verify` (`smt_bv`)**：支持 `bit_width: 1..=64`（CDCL+DAG+字级 AC 规范化，64 位结合律 < 0.2 ms）。若返回 `status: "UNKNOWN"`（`valid: null`），务必区分 `reason: "conflict_limit"`（冲突预算耗尽）与 `"timeout"`（时间到期），**绝不误判为 `PROVED`**。
+- **`number_theory` (`factor_int`)**：支持整数与科学计数整数字符串（如 `"1.23e28"`）。
+
+## 4. 按需加载参考手册（Progressive Disclosure）
+
+> **省 Token 铁律**：切勿一次性全量读取，仅在不确定参数或需要批量模板时按需打开！
+
+| 何时读取 | 手册 | 内容 |
+| :--- | :--- | :--- |
+| 忘记 35 个工具的 `operation` 或关键入参名 | [references/tools-cheatsheet.md](references/tools-cheatsheet.md) | 全部 35 个工具按领域分组的极简入参速查 |
+| 编写 `qm_batch` 并行/流水线组合调用 | [references/fast-recipes.md](references/fast-recipes.md) | 常用符号推导、形式化验证、金融/化学/物理批量 JSON 模板 |

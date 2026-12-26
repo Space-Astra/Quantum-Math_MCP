@@ -128,3 +128,19 @@ cargo test --workspace
   }
 }
 ```
+
+---
+
+## DeepSeek Harness 极速调用插件与 Skill (`dsh-quantummath-fast`)
+
+仓库内置专为 **DeepSeek Harness (DSH)** 设计的零外部依赖加速插件与渐进式 Skill（位于 [dsh-plugin/dsh-quantummath-fast](dsh-plugin/dsh-quantummath-fast)）：
+
+- **3 个极简原生工具**（~500 tokens 替代 35 个延迟 MCP Schema ≈ 12k tokens）：`qm_eval`、`qm_batch`（单轮最多 32 条，支持 `parallel` 复用 4-worker 并发池与 `pipeline` 共享会话）、`qm_call`（直达全部 35 个领域工具）。
+- **热常驻 stdio 客户端 + LRU 缓存 + watchdog**：消除冷握手（60–75 ms），日常调用 ~0.5 ms，缓存命中 **0.02 ms**，6 路并发批处理 **0.95 ms**。
+- **3 个 0-Token 斜杠命令**：`/qm <expr>`、`/qm-status`、`/qm-bench`。
+- **渐进式 Skill (`quantummath-fast`)**：精简路由规程 + 按需加载 `references/tools-cheatsheet.md` 与 `references/fast-recipes.md`。
+
+```powershell
+# 一键安装到本地 DeepSeek Harness 并执行自检
+powershell -ExecutionPolicy Bypass -File dsh-plugin\dsh-quantummath-fast\scripts\install-to-dsh.ps1
+```

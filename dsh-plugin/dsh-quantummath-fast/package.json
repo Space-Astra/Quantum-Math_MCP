@@ -1,0 +1,44 @@
+{
+  "name": "dsh-quantummath-fast",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "QuantumMath-MCP accelerator for DeepSeek Harness: persistent warm stdio pool client, 3 compact native tools (qm_eval / qm_batch / qm_call), in-process LRU cache, per-call watchdog, token-saving compact output, /qm slash commands, and progressive-disclosure quantummath-fast skill.",
+  "main": "lib/index.js",
+  "icon": "icon.svg",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "files": [
+    "lib/",
+    "skills/",
+    "scripts/",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": { "optional": true }
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh-bundle",
+    "quantummath",
+    "mcp",
+    "accelerator",
+    "batch",
+    "math"
+  ],
+  "license": "MIT"
+}
