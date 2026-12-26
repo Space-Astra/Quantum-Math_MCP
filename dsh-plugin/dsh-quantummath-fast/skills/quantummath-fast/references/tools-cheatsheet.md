@@ -4,14 +4,15 @@
 
 ## A. 旗舰求值、会话与代数微积分
 - **`wolfram_eval`**（无需 `operation`）：`{ expression, session?, include_pods?: false, digits?: 30 }`
-  - 特色内置：`Integrate`, `Solve`, `D`, `Limit`, `Series`, `Sum`, `Eigenvalues`, `FactorInteger`, `BlackScholes`, `BalanceEquation`, `LLLReduce`, `HungarianAssignment`, `LorentzFactor`, `Entropy`, `Convolve`, `RouthHurwitz`
+  - 特色内置：`Integrate`, `Solve`, `D`, `Limit`, `Series`, `Sum`, `Eigenvalues`, `FactorInteger`, `FullSimplify`, `TrigSimplify`, `TrigReduce`, `PowerExpand`, `LogCombine`, `Table`, `Range`, `Map`, `Length`, `First`, `Last`, `Reverse`, `Sort`, `Flatten`, `Take`, `Drop`, `Dot`, `Binomial`, `Factorial`, `PolynomialQuotient`, `PolynomialRemainder`, `PolynomialGCD`, `Coefficient`, `Exponent`, `DSolve`, `BlackScholes`, `BalanceEquation`, `LLLReduce`, `HungarianAssignment`, `LorentzFactor`, `Entropy`, `Convolve`, `RouthHurwitz`
+  - 语法糖：支持 `;` 多语句顺序求值、`//` 后缀调用、`@` 前缀调用、`/@` 映射、`.` 点积/矩阵乘。
 - **`session_manage`**：`define_var | define_func | set_assumptions | inspect | history | clear | delete_var | list_sessions | export_notebook`
-- **`algebra_transform`**：`simplify | step_by_step_simplify | expand | trig_expand | factor | cancel | together | apart | collect | complete_square | substitute | polynomial_div | polynomial_gcd`（核心：`expression`, `variable?`）
+- **`algebra_transform`**：`simplify | full_simplify | step_by_step_simplify | expand | trig_expand | trig_simplify | trig_reduce | log_combine | power_expand | factor | cancel | together | apart | collect | complete_square | substitute | polynomial_div | polynomial_gcd`（核心：`expression`, `variable?`）
 - **`equation_solve`**：`solve | step_by_step_solve | solve_system | nsolve | inequality | diophantine | modular_solve`（核心：`equation` / `equations`, `variable` / `variables`）
 - **`calculus_diff`**：`derivative | implicit_diff | gradient | hessian | laplacian | jacobian | divergence | curl | critical_points`
 - **`calculus_integrate`**：`indefinite | definite | improper | numeric | multiple_2d | monte_carlo`
 - **`calculus_limits_series`**：`limit | taylor_series | summation | product`
-- **`diff_equations`**：`ode_first_order_linear | ode_second_order_const | ode_numeric | laplace_transform | fft | ifft`
+- **`diff_equations`**：`ode_first_order_linear | ode_second_order_const | ode_separable | ode_euler_cauchy | ode_numeric | laplace_transform | fft | ifft`
 
 ## B. 线性代数、高精度、数论、图论、统计与优化
 - **`linear_algebra`**：`det | trace | rank | rref | inverse | nullspace | charpoly | eigen | svd | qr | lu | cholesky | matrix_exp | matrix_power | pinv | kronecker`（`matrix`, `variable?`）
@@ -29,7 +30,7 @@
 - **`logic_theorem_prover`**：`sat | truth_table | prove_entailment | boolean_equivalent | verify_identity | verify_steps`
 - **`formal_verify`**：
   - `smt_solve` / `smt_prove`：`{ constraints / assumptions, theorem?, int_vars? }`
-  - `smt_bv`：`{ bit_width: 1..=64, theorem, prove?: true, timeout_ms?: 5000, max_conflicts?: 250000 }`
+  - `smt_bv`：`{ bit_width: 1..=64, theorem, prove?: true, timeout_ms?: 5000, max_conflicts?: 250000 }`（支持 `+ - * & | ^ ~ << >> >>> rotl rotr == != < <= > >= s< s<= s> s>= 0x 0b`）
   - `prove_inequality`：`{ inequality, lower?, upper? }`
   - `prove_induction`：`{ kind: "summation"|"recurrence"|"divisibility", ... }`
   - `verify_hoare`：`{ precondition, statements, postcondition, int_vars? }`

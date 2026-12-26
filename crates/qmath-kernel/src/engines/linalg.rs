@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::cas::expr::{Expr, format_f64_clean};
 use crate::cas::format::{to_latex, to_pretty, to_wolfram};
 use crate::cas::parser::{float_to_rational, parse_expr};
-use crate::cas::simplify::{Poly, simplify};
+use crate::cas::simplify::{Poly, cancel, expand, simplify};
 use crate::response::f64_to_json;
 use crate::safety::{MAX_MATRIX_DIM_EXACT, MAX_MATRIX_DIM_NUMERIC, MathError, MathResult};
 
@@ -622,16 +622,36 @@ pub fn dispatch_linalg(op: &str, params: &Value) -> MathResult<Value> {
                     "latex": format_rat_latex(&d),
                 }));
             }
-            let m = parse_f64_matrix(&params["matrix"])?;
-            Ok(json!({ "determinant": f64_to_json(m.determinant()) }))
+            if let Ok(m) = parse_f64_matrix(&params["matrix"]) {
+                return Ok(json!({ "determinant": f64_to_json(m.determinant()) }));
+            }
+            let sm = parse_sym_matrix(&params["matrix"])?;
+            let d = sym_det(&sm)?;
+            Ok(json!({
+                "is_exact": true,
+                "mode": "symbolic",
+                "exact": to_pretty(&d),
+                "latex": to_latex(&d),
+                "wolfram": to_wolfram(&d),
+            }))
         }
         "trace" => {
             if let Ok(rm) = parse_rat_matrix(&params["matrix"]) {
                 let t = exact_trace(&rm)?;
                 return Ok(json!({ "exact": t.to_string(), "approx": t.to_f64() }));
             }
-            let m = parse_f64_matrix(&params["matrix"])?;
-            Ok(json!({ "trace": f64_to_json(m.trace()) }))
+            if let Ok(m) = parse_f64_matrix(&params["matrix"]) {
+                return Ok(json!({ "trace": f64_to_json(m.trace()) }));
+            }
+            let sm = parse_sym_matrix(&params["matrix"])?;
+            let t = sym_trace(&sm)?;
+            Ok(json!({
+                "is_exact": true,
+                "mode": "symbolic",
+                "exact": to_pretty(&t),
+                "latex": to_latex(&t),
+                "wolfram": to_wolfram(&t),
+            }))
         }
         "rref" => {
             let rm = parse_rat_matrix(&params["matrix"])?;
@@ -661,11 +681,15 @@ pub fn dispatch_linalg(op: &str, params: &Value) -> MathResult<Value> {
                     "latex": rat_matrix_to_latex(&inv),
                 }));
             }
-            let m = parse_f64_matrix(&params["matrix"])?;
-            let inv = m
-                .try_inverse()
-                .ok_or_else(|| MathError::Domain("Matrix is singular and not invertible.".into()))?;
-            Ok(json!({ "inverse": f64_matrix_to_json(&inv) }))
+            if let Ok(m) = parse_f64_matrix(&params["matrix"]) {
+                let inv = m
+                    .try_inverse()
+                    .ok_or_else(|| MathError::Domain("Matrix is singular and not invertible.".into()))?;
+                return Ok(json!({ "inverse": f64_matrix_to_json(&inv) }));
+            }
+            let sm = parse_sym_matrix(&params["matrix"])?;
+            let inv = sym_inverse(&sm)?;
+            Ok(sym_matrix_response(&inv))
         }
         "pseudoinverse" | "pinv" => {
             let m = parse_f64_matrix(&params["matrix"])?;
@@ -696,62 +720,86 @@ pub fn dispatch_linalg(op: &str, params: &Value) -> MathResult<Value> {
             }))
         }
         "solve_linear" | "solve" => {
-            let a = parse_f64_matrix(&params["matrix"])?;
             let b_arr = params["vector"]
                 .as_array()
                 .ok_or_else(|| MathError::Parse("Provide RHS vector in 'vector'.".into()))?;
-            let b_vals: Vec<f64> = b_arr.iter().map(json_to_f64).collect::<MathResult<_>>()?;
-            if a.nrows() != b_vals.len() {
-                return Err(MathError::Dimension("Row count of A must match length of b.".into()));
-            }
-            // Try exact rational solve first for square matrices
-            if a.is_square()
-                && let Ok(rm) = parse_rat_matrix(&params["matrix"])
-                && let Ok(rb) = b_arr.iter().map(json_to_rational).collect::<MathResult<Vec<_>>>()
-            {
-                let n = rm.len();
-                let mut aug = rm;
-                for i in 0..n {
-                    aug[i].push(rb[i].clone());
+            if let Ok(a) = parse_f64_matrix(&params["matrix"]) {
+                let b_vals: Vec<f64> = b_arr.iter().map(json_to_f64).collect::<MathResult<_>>()?;
+                if a.nrows() != b_vals.len() {
+                    return Err(MathError::Dimension("Row count of A must match length of b.".into()));
                 }
-                if let Ok(sol) = crate::cas::simplify::solve_rat_linear_unique(&mut aug) {
-                    return Ok(json!({
-                        "mode": "exact_unique",
-                        "exact": sol.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                        "approx": sol.iter().map(|r| r.to_f64()).collect::<Vec<_>>(),
-                    }));
+                // Try exact rational solve first for square matrices
+                if a.is_square()
+                    && let Ok(rm) = parse_rat_matrix(&params["matrix"])
+                    && let Ok(rb) = b_arr.iter().map(json_to_rational).collect::<MathResult<Vec<_>>>()
+                {
+                    let n = rm.len();
+                    let mut aug = rm;
+                    for i in 0..n {
+                        aug[i].push(rb[i].clone());
+                    }
+                    if let Ok(sol) = crate::cas::simplify::solve_rat_linear_unique(&mut aug) {
+                        return Ok(json!({
+                            "mode": "exact_unique",
+                            "exact": sol.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                            "approx": sol.iter().map(|r| r.to_f64()).collect::<Vec<_>>(),
+                        }));
+                    }
                 }
+                let bvec = DVector::from_vec(b_vals);
+                let svd = a.clone().svd(true, true);
+                let x = svd
+                    .solve(&bvec, 1e-12)
+                    .map_err(|e| MathError::Eval(format!("Linear solve failed: {e}")))?;
+                let residual = (&a * &x - &bvec).norm();
+                return Ok(json!({
+                    "mode": if a.is_square() && residual < 1e-9 { "numeric_unique" } else { "least_squares" },
+                    "solution": x.iter().map(|&v| f64_to_json(v)).collect::<Vec<_>>(),
+                    "residual_norm": residual,
+                }));
             }
-            let bvec = DVector::from_vec(b_vals);
-            let svd = a.clone().svd(true, true);
-            let x = svd
-                .solve(&bvec, 1e-12)
-                .map_err(|e| MathError::Eval(format!("Linear solve failed: {e}")))?;
-            let residual = (&a * &x - &bvec).norm();
+            let sa = parse_sym_matrix(&params["matrix"])?;
+            let sb: Vec<Expr> = b_arr.iter().map(json_to_sym_expr).collect::<MathResult<_>>()?;
+            let sol = sym_solve_linear(&sa, &sb)?;
             Ok(json!({
-                "mode": if a.is_square() && residual < 1e-9 { "numeric_unique" } else { "least_squares" },
-                "solution": x.iter().map(|&v| f64_to_json(v)).collect::<Vec<_>>(),
-                "residual_norm": residual,
+                "is_exact": true,
+                "mode": "symbolic_cramer",
+                "exact": sol.iter().map(to_pretty).collect::<Vec<_>>(),
+                "latex": sol.iter().map(to_latex).collect::<Vec<_>>(),
+                "wolfram": sol.iter().map(to_wolfram).collect::<Vec<_>>(),
             }))
         }
         "eigen" | "eigenvalues" => {
-            let a = parse_f64_matrix(&params["matrix"])?;
-            if a.nrows() <= 8
-                && let Ok(rm) = parse_rat_matrix(&params["matrix"])
-            {
-                exact_eigen_analysis(&rm, &a)
-            } else {
-                eigen_analysis(&a)
+            if let Ok(a) = parse_f64_matrix(&params["matrix"]) {
+                return if a.nrows() <= 8
+                    && let Ok(rm) = parse_rat_matrix(&params["matrix"])
+                {
+                    exact_eigen_analysis(&rm, &a)
+                } else {
+                    eigen_analysis(&a)
+                };
             }
+            let sm = parse_sym_matrix(&params["matrix"])?;
+            sym_eigen_2x2(&sm)
         }
         "charpoly" => {
-            let rm = parse_rat_matrix(&params["matrix"])?;
             let var = params["variable"].as_str().unwrap_or("lambda");
-            let (_, expr) = exact_charpoly(&rm, var)?;
+            if let Ok(rm) = parse_rat_matrix(&params["matrix"]) {
+                let (_, expr) = exact_charpoly(&rm, var)?;
+                return Ok(json!({
+                    "polynomial": crate::cas::format::to_pretty(&expr),
+                    "latex": crate::cas::format::to_latex(&expr),
+                    "wolfram": crate::cas::format::to_wolfram(&expr),
+                }));
+            }
+            let sm = parse_sym_matrix(&params["matrix"])?;
+            let p = sym_charpoly(&sm, var)?;
             Ok(json!({
-                "polynomial": crate::cas::format::to_pretty(&expr),
-                "latex": crate::cas::format::to_latex(&expr),
-                "wolfram": crate::cas::format::to_wolfram(&expr),
+                "is_exact": true,
+                "mode": "symbolic",
+                "polynomial": to_pretty(&p),
+                "latex": to_latex(&p),
+                "wolfram": to_wolfram(&p),
             }))
         }
         "svd" => {
@@ -851,12 +899,16 @@ pub fn dispatch_linalg(op: &str, params: &Value) -> MathResult<Value> {
                     "latex": rat_matrix_to_latex(&c),
                 }));
             }
-            let a = parse_f64_matrix(&params["matrix"])?;
-            let b = parse_f64_matrix(&params["matrix_b"])?;
-            if a.ncols() != b.nrows() {
-                return Err(MathError::Dimension("Inner matrix dimensions must match for multiplication.".into()));
+            if let (Ok(a), Ok(b)) = (parse_f64_matrix(&params["matrix"]), parse_f64_matrix(&params["matrix_b"])) {
+                if a.ncols() != b.nrows() {
+                    return Err(MathError::Dimension("Inner matrix dimensions must match for multiplication.".into()));
+                }
+                return Ok(json!({ "result": f64_matrix_to_json(&(a * b)) }));
             }
-            Ok(json!({ "result": f64_matrix_to_json(&(a * b)) }))
+            let sa = parse_sym_matrix(&params["matrix"])?;
+            let sb = parse_sym_matrix(&params["matrix_b"])?;
+            let sc = sym_matmul(&sa, &sb)?;
+            Ok(sym_matrix_response(&sc))
         }
         "kronecker" => {
             let a = parse_f64_matrix(&params["matrix"])?;
@@ -893,8 +945,12 @@ pub fn dispatch_linalg(op: &str, params: &Value) -> MathResult<Value> {
             Ok(matrix_properties(&a))
         }
         "transpose" => {
-            let a = parse_f64_matrix(&params["matrix"])?;
-            Ok(json!({ "transpose": f64_matrix_to_json(&a.transpose()) }))
+            if let Ok(a) = parse_f64_matrix(&params["matrix"]) {
+                return Ok(json!({ "transpose": f64_matrix_to_json(&a.transpose()) }));
+            }
+            let sm = parse_sym_matrix(&params["matrix"])?;
+            let t = sym_transpose(&sm);
+            Ok(sym_matrix_response(&t))
         }
         _ => Err(MathError::Unsupported(format!(
             "Unknown linear_algebra operation '{op}'. Supported: det, trace, rank, rref, inverse, pseudoinverse, nullspace, columnspace, solve_linear, eigen, charpoly, svd, qr, lu, cholesky, matrix_exp, matrix_power, multiply, kronecker, gram_schmidt, transpose, properties."
@@ -911,4 +967,258 @@ fn format_rat_latex(r: &BigRational) -> String {
     } else {
         format!(r"\frac{{{}}}{{{}}}", r.numer(), r.denom())
     }
+}
+
+// ============================================================================
+// Exact Symbolic Matrix Algebra (up to 6x6 arbitrary CAS expressions)
+// ============================================================================
+
+fn json_to_sym_expr(v: &Value) -> MathResult<Expr> {
+    if let Some(i) = v.as_i64() {
+        return Ok(Expr::int(i));
+    }
+    if let Some(f) = v.as_f64() {
+        return Ok(if let Some(r) = float_to_rational(f) {
+            Expr::Rat(r)
+        } else {
+            Expr::float(f)
+        });
+    }
+    if let Some(s) = v.as_str() {
+        return Ok(simplify(&parse_expr(s)?));
+    }
+    Err(MathError::Parse(format!("Cannot parse symbolic matrix entry {v}.")))
+}
+
+/// Parse a 2D JSON array into an exact symbolic matrix (up to 6x6).
+pub fn parse_sym_matrix(val: &Value) -> MathResult<Vec<Vec<Expr>>> {
+    let rows = val
+        .as_array()
+        .ok_or_else(|| MathError::Parse("Matrix must be a 2D array of expressions.".into()))?;
+    let m = rows.len();
+    if m == 0 {
+        return Err(MathError::Dimension("Matrix cannot be empty.".into()));
+    }
+    let n = rows[0]
+        .as_array()
+        .ok_or_else(|| MathError::Parse("Matrix rows must be arrays.".into()))?
+        .len();
+    if n == 0 {
+        return Err(MathError::Dimension("Matrix cannot have 0 columns.".into()));
+    }
+    if m > 6 || n > 6 {
+        return Err(MathError::Safety(format!("Symbolic matrix dimension ({m}x{n}) exceeds limit (6x6).")));
+    }
+    let mut out = Vec::with_capacity(m);
+    for (ri, r) in rows.iter().enumerate() {
+        let cols = r.as_array().ok_or_else(|| MathError::Parse(format!("Row {ri} is not an array.")))?;
+        if cols.len() != n {
+            return Err(MathError::Dimension(format!("Row {ri} has length {}, expected {n}.", cols.len())));
+        }
+        out.push(cols.iter().map(json_to_sym_expr).collect::<MathResult<_>>()?);
+    }
+    Ok(out)
+}
+
+fn sym_minor(m: &[Vec<Expr>], skip_r: usize, skip_c: usize) -> Vec<Vec<Expr>> {
+    m.iter()
+        .enumerate()
+        .filter(|(r, _)| *r != skip_r)
+        .map(|(_, row)| {
+            row.iter()
+                .enumerate()
+                .filter(|(c, _)| *c != skip_c)
+                .map(|(_, x)| x.clone())
+                .collect()
+        })
+        .collect()
+}
+
+pub fn sym_det(m: &[Vec<Expr>]) -> MathResult<Expr> {
+    let n = m.len();
+    if m.iter().any(|r| r.len() != n) {
+        return Err(MathError::Dimension("Determinant requires a square matrix.".into()));
+    }
+    Ok(match n {
+        1 => simplify(&m[0][0]),
+        2 => cancel(&simplify(&Expr::sub(
+            Expr::mul(m[0][0].clone(), m[1][1].clone()),
+            Expr::mul(m[0][1].clone(), m[1][0].clone()),
+        )), None),
+        3 => {
+            let p1 = Expr::Mul(vec![m[0][0].clone(), m[1][1].clone(), m[2][2].clone()]);
+            let p2 = Expr::Mul(vec![m[0][1].clone(), m[1][2].clone(), m[2][0].clone()]);
+            let p3 = Expr::Mul(vec![m[0][2].clone(), m[1][0].clone(), m[2][1].clone()]);
+            let n1 = Expr::Mul(vec![m[0][2].clone(), m[1][1].clone(), m[2][0].clone()]);
+            let n2 = Expr::Mul(vec![m[0][0].clone(), m[1][2].clone(), m[2][1].clone()]);
+            let n3 = Expr::Mul(vec![m[0][1].clone(), m[1][0].clone(), m[2][2].clone()]);
+            cancel(&simplify(&Expr::sub(Expr::Add(vec![p1, p2, p3]), Expr::Add(vec![n1, n2, n3]))), None)
+        }
+        _ => {
+            let mut acc = Expr::zero();
+            for c in 0..n {
+                if m[0][c].is_zero() {
+                    continue;
+                }
+                let sub = sym_minor(m, 0, c);
+                let cof = Expr::mul(m[0][c].clone(), sym_det(&sub)?);
+                acc = if c % 2 == 0 {
+                    Expr::add(acc, cof)
+                } else {
+                    Expr::sub(acc, cof)
+                };
+            }
+            cancel(&simplify(&acc), None)
+        }
+    })
+}
+
+pub fn sym_trace(m: &[Vec<Expr>]) -> MathResult<Expr> {
+    let n = m.len();
+    if m.iter().any(|r| r.len() != n) {
+        return Err(MathError::Dimension("Trace requires a square matrix.".into()));
+    }
+    Ok(simplify(&Expr::Add((0..n).map(|i| m[i][i].clone()).collect())))
+}
+
+pub fn sym_transpose(m: &[Vec<Expr>]) -> Vec<Vec<Expr>> {
+    let rows = m.len();
+    let cols = m[0].len();
+    (0..cols)
+        .map(|c| (0..rows).map(|r| m[r][c].clone()).collect())
+        .collect()
+}
+
+pub fn sym_matmul(a: &[Vec<Expr>], b: &[Vec<Expr>]) -> MathResult<Vec<Vec<Expr>>> {
+    let m = a.len();
+    let k = a[0].len();
+    if b.len() != k {
+        return Err(MathError::Dimension("Inner matrix dimensions must match for symbolic multiplication.".into()));
+    }
+    let n = b[0].len();
+    let mut out = Vec::with_capacity(m);
+    for row_a in a {
+        let mut rvec = Vec::with_capacity(n);
+        #[allow(clippy::needless_range_loop)]
+        for c in 0..n {
+            let terms: Vec<Expr> = (0..k).map(|j| Expr::mul(row_a[j].clone(), b[j][c].clone())).collect();
+            rvec.push(cancel(&simplify(&Expr::Add(terms)), None));
+        }
+        out.push(rvec);
+    }
+    Ok(out)
+}
+
+pub fn sym_inverse(m: &[Vec<Expr>]) -> MathResult<Vec<Vec<Expr>>> {
+    let n = m.len();
+    if m.iter().any(|r| r.len() != n) {
+        return Err(MathError::Dimension("Inverse requires a square matrix.".into()));
+    }
+    let d = sym_det(m)?;
+    if d.is_zero() {
+        return Err(MathError::Domain("Symbolic matrix is singular (det = 0).".into()));
+    }
+    if n == 1 {
+        return Ok(vec![vec![cancel(&simplify(&Expr::div(Expr::one(), d)), None)]]);
+    }
+    let mut inv = vec![vec![Expr::zero(); n]; n];
+    for (c, inv_col) in inv.iter_mut().enumerate().take(n) {
+        for (r, slot) in inv_col.iter_mut().enumerate().take(n) {
+            let sub = sym_minor(m, r, c);
+            let sub_d = sym_det(&sub)?;
+            let signed = if (r + c) % 2 == 0 { sub_d } else { Expr::neg(sub_d) };
+            *slot = cancel(&simplify(&Expr::div(signed, d.clone())), None);
+        }
+    }
+    Ok(inv)
+}
+
+pub fn sym_charpoly(m: &[Vec<Expr>], var: &str) -> MathResult<Expr> {
+    let n = m.len();
+    if m.iter().any(|r| r.len() != n) {
+        return Err(MathError::Dimension("Characteristic polynomial requires a square matrix.".into()));
+    }
+    let lam = Expr::sym(var);
+    let mut mat = Vec::with_capacity(n);
+    for (r, row) in m.iter().enumerate() {
+        let mut rvec = Vec::with_capacity(n);
+        for (c, x) in row.iter().enumerate() {
+            rvec.push(if r == c {
+                simplify(&Expr::sub(lam.clone(), x.clone()))
+            } else {
+                simplify(&Expr::neg(x.clone()))
+            });
+        }
+        mat.push(rvec);
+    }
+    let det = sym_det(&mat)?;
+    Ok(crate::cas::simplify::collect(&expand(&det), var))
+}
+
+pub fn sym_solve_linear(a: &[Vec<Expr>], b: &[Expr]) -> MathResult<Vec<Expr>> {
+    let n = a.len();
+    if a.iter().any(|r| r.len() != n) || b.len() != n {
+        return Err(MathError::Dimension("Symbolic Cramer's rule requires square A (n x n) and vector b (len n).".into()));
+    }
+    let det_a = sym_det(a)?;
+    if det_a.is_zero() {
+        return Err(MathError::Domain("Symbolic system is singular (det(A) = 0).".into()));
+    }
+    let mut sol = Vec::with_capacity(n);
+    for j in 0..n {
+        let mut aj = a.to_vec();
+        for (r, val) in b.iter().enumerate() {
+            aj[r][j] = val.clone();
+        }
+        let det_j = sym_det(&aj)?;
+        sol.push(cancel(&simplify(&Expr::div(det_j, det_a.clone())), None));
+    }
+    Ok(sol)
+}
+
+fn sym_eigen_2x2(m: &[Vec<Expr>]) -> MathResult<Value> {
+    if m.len() != 2 || m[0].len() != 2 || m[1].len() != 2 {
+        return Err(MathError::Unsupported(
+            "Symbolic eigenvalues with free variables are supported for 2x2 matrices; use 'charpoly' for 3x3..=6x6.".into(),
+        ));
+    }
+    let tr = sym_trace(m)?;
+    let det = sym_det(m)?;
+    let disc = simplify(&Expr::sub(
+        Expr::pow(tr.clone(), Expr::int(2)),
+        Expr::mul(Expr::int(4), det),
+    ));
+    let sqrt_d = simplify(&Expr::sqrt(disc));
+    let l1 = cancel(&simplify(&Expr::div(Expr::add(tr.clone(), sqrt_d.clone()), Expr::int(2))), None);
+    let l2 = cancel(&simplify(&Expr::div(Expr::sub(tr, sqrt_d), Expr::int(2))), None);
+    Ok(json!({
+        "is_exact": true,
+        "mode": "symbolic_2x2",
+        "eigenvalues_exact": [to_pretty(&l1), to_pretty(&l2)],
+        "latex": [to_latex(&l1), to_latex(&l2)],
+        "wolfram": [to_wolfram(&l1), to_wolfram(&l2)],
+    }))
+}
+
+fn sym_matrix_response(m: &[Vec<Expr>]) -> Value {
+    let exact: Vec<Vec<String>> = m.iter().map(|r| r.iter().map(to_pretty).collect()).collect();
+    let latex_rows: Vec<String> = m
+        .iter()
+        .map(|r| r.iter().map(to_latex).collect::<Vec<_>>().join(" & "))
+        .collect();
+    let latex = format!(r"\begin{{pmatrix}} {} \end{{pmatrix}}", latex_rows.join(r" \\ "));
+    let wolfram = format!(
+        "{{{}}}",
+        m.iter()
+            .map(|r| format!("{{{}}}", r.iter().map(to_wolfram).collect::<Vec<_>>().join(", ")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    json!({
+        "is_exact": true,
+        "mode": "symbolic",
+        "exact": exact,
+        "latex": latex,
+        "wolfram": wolfram,
+    })
 }

@@ -62,7 +62,7 @@ pub fn list_tools_json() -> &'static [Value] {
                 "properties": {
                     "operation": {
                         "type": "string",
-                        "enum": ["simplify", "step_by_step_simplify", "expand", "trig_expand", "factor", "cancel", "together", "apart", "collect", "complete_square", "substitute", "polynomial_div", "polynomial_gcd"]
+                        "enum": ["simplify", "full_simplify", "step_by_step_simplify", "expand", "trig_expand", "trig_simplify", "trig_reduce", "log_combine", "power_expand", "factor", "cancel", "together", "apart", "collect", "complete_square", "substitute", "polynomial_div", "polynomial_gcd"]
                     },
                     "expression": { "type": "string", "description": "Mathematical expression (standard or LaTeX)." },
                     "variable": { "type": "string", "description": "Target variable (auto-detected for univariate)." },
@@ -183,8 +183,12 @@ pub fn list_tools_json() -> &'static [Value] {
                 "properties": {
                     "operation": {
                         "type": "string",
-                        "enum": ["ode_first_order_linear", "ode_second_order_const", "ode_numeric", "laplace_transform", "fft", "ifft"]
+                        "enum": ["ode_first_order_linear", "ode_second_order_const", "ode_separable", "ode_euler_cauchy", "ode_numeric", "laplace_transform", "fft", "ifft"]
                     },
+                    "f_expr": { "type": "string", "description": "f(x) in dy/dx = f(x)*g(y) for ode_separable." },
+                    "g_expr": { "type": "string", "description": "g(y) in dy/dx = f(x)*g(y) for ode_separable." },
+                    "x_var": { "type": "string" },
+                    "y_var": { "type": "string" },
                     "p_expr": { "type": "string", "description": "P(x) in y' + P(x)y = Q(x)." },
                     "q_expr": { "type": "string", "description": "Q(x) in y' + P(x)y = Q(x)." },
                     "a": { "type": ["string", "number"], "description": "Coefficient a in a*y'' + b*y' + c*y = forcing." },

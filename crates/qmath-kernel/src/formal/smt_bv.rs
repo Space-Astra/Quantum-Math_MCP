@@ -20,11 +20,15 @@ enum BvExpr {
     Neg(Box<BvExpr>),
     Add(Box<BvExpr>, Box<BvExpr>),
     Sub(Box<BvExpr>, Box<BvExpr>),
+    Mul(Box<BvExpr>, Box<BvExpr>),
     And(Box<BvExpr>, Box<BvExpr>),
     Or(Box<BvExpr>, Box<BvExpr>),
     Xor(Box<BvExpr>, Box<BvExpr>),
     Shl(Box<BvExpr>, usize),
     Shr(Box<BvExpr>, usize),
+    Ashr(Box<BvExpr>, usize),
+    Rotl(Box<BvExpr>, usize),
+    Rotr(Box<BvExpr>, usize),
 }
 
 #[inline]
@@ -40,11 +44,18 @@ fn collect_expr_vars(e: &BvExpr, out: &mut Vec<String>) {
                 out.push(s.clone());
             }
         }
-        BvExpr::Not(a) | BvExpr::Neg(a) | BvExpr::Shl(a, _) | BvExpr::Shr(a, _) => {
+        BvExpr::Not(a)
+        | BvExpr::Neg(a)
+        | BvExpr::Shl(a, _)
+        | BvExpr::Shr(a, _)
+        | BvExpr::Ashr(a, _)
+        | BvExpr::Rotl(a, _)
+        | BvExpr::Rotr(a, _) => {
             collect_expr_vars(a, out);
         }
         BvExpr::Add(a, b)
         | BvExpr::Sub(a, b)
+        | BvExpr::Mul(a, b)
         | BvExpr::And(a, b)
         | BvExpr::Or(a, b)
         | BvExpr::Xor(a, b) => {
@@ -61,7 +72,11 @@ fn collect_pred_vars(p: &BvPred, out: &mut Vec<String>) {
         | BvPred::Ult(a, b)
         | BvPred::Ule(a, b)
         | BvPred::Ugt(a, b)
-        | BvPred::Uge(a, b) => {
+        | BvPred::Uge(a, b)
+        | BvPred::Slt(a, b)
+        | BvPred::Sle(a, b)
+        | BvPred::Sgt(a, b)
+        | BvPred::Sge(a, b) => {
             collect_expr_vars(a, out);
             collect_expr_vars(b, out);
         }
@@ -141,6 +156,27 @@ fn flatten_xor(e: BvExpr, mask: u64, const_acc: &mut u64, terms: &mut BTreeSet<B
     }
 }
 
+fn flatten_mul(
+    e: BvExpr,
+    mask: u64,
+    const_acc: &mut u64,
+    sign_neg: &mut bool,
+    factors: &mut Vec<BvExpr>,
+) {
+    match e {
+        BvExpr::Const(c) => *const_acc = const_acc.wrapping_mul(c & mask) & mask,
+        BvExpr::Neg(inner) => {
+            *sign_neg = !*sign_neg;
+            flatten_mul(*inner, mask, const_acc, sign_neg, factors);
+        }
+        BvExpr::Mul(a, b) => {
+            flatten_mul(*a, mask, const_acc, sign_neg, factors);
+            flatten_mul(*b, mask, const_acc, sign_neg, factors);
+        }
+        other => factors.push(other),
+    }
+}
+
 /// Sound word-level AC/algebraic canonicalizer over Z/2^w Z.
 fn normalize_bv_expr(e: &BvExpr, w: usize) -> BvExpr {
     let mask = mask_for(w);
@@ -165,6 +201,44 @@ fn normalize_bv_expr(e: &BvExpr, w: usize) -> BvExpr {
         BvExpr::Sub(a, b) => {
             let expr = BvExpr::Add(a.clone(), Box::new(BvExpr::Neg(b.clone())));
             normalize_bv_expr(&expr, w)
+        }
+        BvExpr::Mul(a, b) => {
+            let na = normalize_bv_expr(a, w);
+            let nb = normalize_bv_expr(b, w);
+            let mut const_acc = 1u64;
+            let mut sign_neg = false;
+            let mut factors: Vec<BvExpr> = Vec::new();
+            flatten_mul(na, mask, &mut const_acc, &mut sign_neg, &mut factors);
+            flatten_mul(nb, mask, &mut const_acc, &mut sign_neg, &mut factors);
+            if sign_neg {
+                const_acc = const_acc.wrapping_neg() & mask;
+            }
+            if const_acc == 0 {
+                return BvExpr::Const(0);
+            }
+            factors.sort();
+            if factors.is_empty() {
+                return BvExpr::Const(const_acc);
+            }
+            if const_acc == mask {
+                let mut iter = factors.into_iter();
+                let mut acc = iter.next().unwrap();
+                for f in iter {
+                    acc = BvExpr::Mul(Box::new(acc), Box::new(f));
+                }
+                return BvExpr::Neg(Box::new(acc));
+            }
+            let mut parts: Vec<BvExpr> = Vec::with_capacity(factors.len() + 1);
+            if const_acc != 1 {
+                parts.push(BvExpr::Const(const_acc));
+            }
+            parts.extend(factors);
+            let mut iter = parts.into_iter();
+            let mut acc = iter.next().unwrap();
+            for p in iter {
+                acc = BvExpr::Mul(Box::new(acc), Box::new(p));
+            }
+            acc
         }
         BvExpr::Add(a, b) => {
             let na = normalize_bv_expr(a, w);
@@ -300,6 +374,48 @@ fn normalize_bv_expr(e: &BvExpr, w: usize) -> BvExpr {
                 other => BvExpr::Shr(Box::new(other), *k),
             }
         }
+        BvExpr::Ashr(a, k) => {
+            let na = normalize_bv_expr(a, w);
+            if *k == 0 {
+                return na;
+            }
+            let eff = (*k).min(w - 1);
+            if let BvExpr::Const(c) = na {
+                let sign = ((c & mask) >> (w - 1)) & 1;
+                let shifted = (c & mask) >> eff;
+                let fill = if sign == 1 && eff > 0 {
+                    mask & !((1u64 << (w - eff)) - 1)
+                } else {
+                    0
+                };
+                return BvExpr::Const((shifted | fill) & mask);
+            }
+            BvExpr::Ashr(Box::new(na), (*k).min(w))
+        }
+        BvExpr::Rotl(a, k) => {
+            let rk = k % w;
+            let na = normalize_bv_expr(a, w);
+            if rk == 0 {
+                return na;
+            }
+            if let BvExpr::Const(c) = na {
+                let cm = c & mask;
+                return BvExpr::Const(((cm << rk) | (cm >> (w - rk))) & mask);
+            }
+            BvExpr::Rotl(Box::new(na), rk)
+        }
+        BvExpr::Rotr(a, k) => {
+            let rk = k % w;
+            let na = normalize_bv_expr(a, w);
+            if rk == 0 {
+                return na;
+            }
+            if let BvExpr::Const(c) = na {
+                let cm = c & mask;
+                return BvExpr::Const(((cm >> rk) | (cm << (w - rk))) & mask);
+            }
+            BvExpr::Rotr(Box::new(na), rk)
+        }
     }
 }
 
@@ -311,6 +427,10 @@ enum BvPred {
     Ule(BvExpr, BvExpr),
     Ugt(BvExpr, BvExpr),
     Uge(BvExpr, BvExpr),
+    Slt(BvExpr, BvExpr),
+    Sle(BvExpr, BvExpr),
+    Sgt(BvExpr, BvExpr),
+    Sge(BvExpr, BvExpr),
     And(Box<BvPred>, Box<BvPred>),
     Or(Box<BvPred>, Box<BvPred>),
     Not(Box<BvPred>),
@@ -480,6 +600,22 @@ impl BitCircuit {
         self.bv_add(a, &nb)
     }
 
+    fn bv_mul(&mut self, a: &Bits, b: &Bits) -> Bits {
+        let w = a.len();
+        let mut acc = vec![LIT_FALSE; w];
+        for (i, &bi) in b.iter().enumerate() {
+            if bi == LIT_FALSE {
+                continue;
+            }
+            let mut pp = vec![LIT_FALSE; w];
+            for (k, slot) in pp.iter_mut().enumerate().skip(i) {
+                *slot = self.and(a[k - i], bi);
+            }
+            acc = self.bv_add(&acc, &pp);
+        }
+        acc
+    }
+
     fn bv_shl(&self, a: &Bits, shift: usize) -> Bits {
         let w = a.len();
         (0..w).map(|i| if i < shift { LIT_FALSE } else { a[i - shift] }).collect()
@@ -488,6 +624,34 @@ impl BitCircuit {
     fn bv_shr(&self, a: &Bits, shift: usize) -> Bits {
         let w = a.len();
         (0..w).map(|i| if i + shift >= w { LIT_FALSE } else { a[i + shift] }).collect()
+    }
+
+    fn bv_ashr(&self, a: &Bits, shift: usize) -> Bits {
+        let w = a.len();
+        let sign = a[w - 1];
+        (0..w).map(|i| if i + shift >= w { sign } else { a[i + shift] }).collect()
+    }
+
+    fn bv_rotl(&self, a: &Bits, shift: usize) -> Bits {
+        let w = a.len();
+        let r = shift % w;
+        (0..w).map(|i| a[(i + w - r) % w]).collect()
+    }
+
+    fn bv_rotr(&self, a: &Bits, shift: usize) -> Bits {
+        let w = a.len();
+        let r = shift % w;
+        (0..w).map(|i| a[(i + r) % w]).collect()
+    }
+
+    fn bv_slt(&mut self, a: &Bits, b: &Bits) -> i32 {
+        // Signed two's complement a < b iff (a with flipped MSB) <u (b with flipped MSB)
+        let mut af = a.clone();
+        let mut bf = b.clone();
+        let msb = af.len() - 1;
+        af[msb] = -af[msb];
+        bf[msb] = -bf[msb];
+        self.bv_ult(&af, &bf)
     }
 
     fn bv_eq(&mut self, a: &Bits, b: &Bits) -> i32 {
@@ -535,6 +699,11 @@ impl BitCircuit {
                 let bb = self.blast_expr(b, w);
                 self.bv_sub(&ab, &bb)
             }
+            BvExpr::Mul(a, b) => {
+                let ab = self.blast_expr(a, w);
+                let bb = self.blast_expr(b, w);
+                self.bv_mul(&ab, &bb)
+            }
             BvExpr::And(a, b) => {
                 let ab = self.blast_expr(a, w);
                 let bb = self.blast_expr(b, w);
@@ -557,6 +726,18 @@ impl BitCircuit {
             BvExpr::Shr(a, s) => {
                 let ab = self.blast_expr(a, w);
                 self.bv_shr(&ab, *s)
+            }
+            BvExpr::Ashr(a, s) => {
+                let ab = self.blast_expr(a, w);
+                self.bv_ashr(&ab, *s)
+            }
+            BvExpr::Rotl(a, s) => {
+                let ab = self.blast_expr(a, w);
+                self.bv_rotl(&ab, *s)
+            }
+            BvExpr::Rotr(a, s) => {
+                let ab = self.blast_expr(a, w);
+                self.bv_rotr(&ab, *s)
             }
         }
     }
@@ -623,6 +804,46 @@ impl BitCircuit {
                 let bb = self.blast_expr(&nb, w);
                 -self.bv_ult(&ab, &bb)
             }
+            BvPred::Slt(a, b) => {
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_FALSE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
+                self.bv_slt(&ab, &bb)
+            }
+            BvPred::Sgt(a, b) => {
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_FALSE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
+                self.bv_slt(&bb, &ab)
+            }
+            BvPred::Sle(a, b) => {
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_TRUE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
+                -self.bv_slt(&bb, &ab)
+            }
+            BvPred::Sge(a, b) => {
+                let na = normalize_bv_expr(a, w);
+                let nb = normalize_bv_expr(b, w);
+                if na == nb {
+                    return LIT_TRUE;
+                }
+                let ab = self.blast_expr(&na, w);
+                let bb = self.blast_expr(&nb, w);
+                -self.bv_slt(&ab, &bb)
+            }
             BvPred::And(a, b) => {
                 let ap = self.blast_pred(a, w);
                 let bp = self.blast_pred(b, w);
@@ -651,10 +872,10 @@ impl BitCircuit {
 enum Tok {
     Num(u64),
     Ident(String),
-    Plus, Minus, BitAnd, BitOr, BitXor, BitNot, Shl, Shr,
-    Eq, Ne, Lt, Le, Gt, Ge,
+    Plus, Minus, Star, BitAnd, BitOr, BitXor, BitNot, Shl, Shr, Ashr,
+    Eq, Ne, Lt, Le, Gt, Ge, SLt, SLe, SGt, SGe,
     LAnd, LOr, LNot, Imp,
-    LParen, RParen, Eof,
+    LParen, RParen, Comma, Eof,
 }
 
 fn lex_bv(input: &str) -> MathResult<Vec<Tok>> {
@@ -673,11 +894,30 @@ fn lex_bv(input: &str) -> MathResult<Vec<Tok>> {
                 let hs: String = cs[hst..i].iter().collect();
                 let v = u64::from_str_radix(&hs, 16).map_err(|_| MathError::Parse(format!("Bad hex 0x{hs}")))?;
                 out.push(Tok::Num(v));
+            } else if ch == '0' && i + 1 < cs.len() && (cs[i + 1] == 'b' || cs[i + 1] == 'B') {
+                i += 2;
+                let bst = i;
+                while i < cs.len() && (cs[i] == '0' || cs[i] == '1') { i += 1; }
+                let bs: String = cs[bst..i].iter().collect();
+                let v = u64::from_str_radix(&bs, 2).map_err(|_| MathError::Parse(format!("Bad binary 0b{bs}")))?;
+                out.push(Tok::Num(v));
             } else {
                 while i < cs.len() && cs[i].is_ascii_digit() { i += 1; }
                 let ns: String = cs[st..i].iter().collect();
                 let v = ns.parse::<u64>().map_err(|_| MathError::Parse(format!("Bad int {ns}")))?;
                 out.push(Tok::Num(v));
+            }
+            continue;
+        }
+        if ch == 's' && matches!(cs.get(i + 1), Some('<' | '>')) {
+            let op = cs[i + 1];
+            let has_eq = cs.get(i + 2) == Some(&'=');
+            match (op, has_eq) {
+                ('<', true) => { out.push(Tok::SLe); i += 3; }
+                ('<', false) => { out.push(Tok::SLt); i += 2; }
+                ('>', true) => { out.push(Tok::SGe); i += 3; }
+                ('>', false) => { out.push(Tok::SGt); i += 2; }
+                _ => unreachable!(),
             }
             continue;
         }
@@ -697,12 +937,19 @@ fn lex_bv(input: &str) -> MathResult<Vec<Tok>> {
             ('<', Some('=')) => { out.push(Tok::Le); i += 2; }
             ('>', Some('=')) => { out.push(Tok::Ge); i += 2; }
             ('<', Some('<')) => { out.push(Tok::Shl); i += 2; }
-            ('>', Some('>')) => { out.push(Tok::Shr); i += 2; }
+            ('>', Some('>')) => {
+                if cs.get(i + 2) == Some(&'>') {
+                    out.push(Tok::Ashr); i += 3;
+                } else {
+                    out.push(Tok::Shr); i += 2;
+                }
+            }
             ('=', _) => { out.push(Tok::Eq); i += 1; }
             ('<', _) => { out.push(Tok::Lt); i += 1; }
             ('>', _) => { out.push(Tok::Gt); i += 1; }
             ('+', _) => { out.push(Tok::Plus); i += 1; }
             ('-', _) => { out.push(Tok::Minus); i += 1; }
+            ('*', _) => { out.push(Tok::Star); i += 1; }
             ('&', _) => { out.push(Tok::BitAnd); i += 1; }
             ('|', _) => { out.push(Tok::BitOr); i += 1; }
             ('^', _) => { out.push(Tok::BitXor); i += 1; }
@@ -710,6 +957,7 @@ fn lex_bv(input: &str) -> MathResult<Vec<Tok>> {
             ('!', _) => { out.push(Tok::LNot); i += 1; }
             ('(', _) => { out.push(Tok::LParen); i += 1; }
             (')', _) => { out.push(Tok::RParen); i += 1; }
+            (',', _) => { out.push(Tok::Comma); i += 1; }
             _ => return Err(MathError::Parse(format!("Unexpected BV char '{ch}'."))),
         }
     }
@@ -778,6 +1026,10 @@ impl BvParser {
             Tok::Le => Ok(BvPred::Ule(l, self.parse_bitor()?)),
             Tok::Gt => Ok(BvPred::Ugt(l, self.parse_bitor()?)),
             Tok::Ge => Ok(BvPred::Uge(l, self.parse_bitor()?)),
+            Tok::SLt => Ok(BvPred::Slt(l, self.parse_bitor()?)),
+            Tok::SLe => Ok(BvPred::Sle(l, self.parse_bitor()?)),
+            Tok::SGt => Ok(BvPred::Sgt(l, self.parse_bitor()?)),
+            Tok::SGe => Ok(BvPred::Sge(l, self.parse_bitor()?)),
             other => Err(MathError::Parse(format!("Expected BV comparison operator, got {other:?}."))),
         }
     }
@@ -810,19 +1062,32 @@ impl BvParser {
                     let Tok::Num(k) = self.next() else { return Err(MathError::Parse("Shift amount must be constant integer.".into())); };
                     l = BvExpr::Shr(Box::new(l), k as usize);
                 }
+                Tok::Ashr => {
+                    self.next();
+                    let Tok::Num(k) = self.next() else { return Err(MathError::Parse("Shift amount must be constant integer.".into())); };
+                    l = BvExpr::Ashr(Box::new(l), k as usize);
+                }
                 _ => break,
             }
         }
         Ok(l)
     }
     fn parse_add(&mut self) -> MathResult<BvExpr> {
-        let mut l = self.parse_unary()?;
+        let mut l = self.parse_mul()?;
         loop {
             match self.peek() {
-                Tok::Plus => { self.next(); l = BvExpr::Add(Box::new(l), Box::new(self.parse_unary()?)); }
-                Tok::Minus => { self.next(); l = BvExpr::Sub(Box::new(l), Box::new(self.parse_unary()?)); }
+                Tok::Plus => { self.next(); l = BvExpr::Add(Box::new(l), Box::new(self.parse_mul()?)); }
+                Tok::Minus => { self.next(); l = BvExpr::Sub(Box::new(l), Box::new(self.parse_mul()?)); }
                 _ => break,
             }
+        }
+        Ok(l)
+    }
+    fn parse_mul(&mut self) -> MathResult<BvExpr> {
+        let mut l = self.parse_unary()?;
+        while matches!(self.peek(), Tok::Star) {
+            self.next();
+            l = BvExpr::Mul(Box::new(l), Box::new(self.parse_unary()?));
         }
         Ok(l)
     }
@@ -836,7 +1101,28 @@ impl BvParser {
     fn parse_atom(&mut self) -> MathResult<BvExpr> {
         match self.next() {
             Tok::Num(v) => Ok(BvExpr::Const(v)),
-            Tok::Ident(s) => Ok(BvExpr::Var(s)),
+            Tok::Ident(s) => {
+                if (s == "rotl" || s == "rotr") && matches!(self.peek(), Tok::LParen) {
+                    self.next();
+                    let e = self.parse_bitor()?;
+                    if !matches!(self.next(), Tok::Comma) {
+                        return Err(MathError::Parse(format!("{s}(expr, k) requires comma.")));
+                    }
+                    let Tok::Num(k) = self.next() else {
+                        return Err(MathError::Parse(format!("{s}(expr, k) requires constant integer shift k.")));
+                    };
+                    if !matches!(self.next(), Tok::RParen) {
+                        return Err(MathError::Parse(format!("Unclosed '(' in {s}(...).")));
+                    }
+                    if s == "rotl" {
+                        Ok(BvExpr::Rotl(Box::new(e), k as usize))
+                    } else {
+                        Ok(BvExpr::Rotr(Box::new(e), k as usize))
+                    }
+                } else {
+                    Ok(BvExpr::Var(s))
+                }
+            }
             Tok::LParen => {
                 let e = self.parse_bitor()?;
                 if !matches!(self.next(), Tok::RParen) { return Err(MathError::Parse("Unclosed '(' in BV expr.".into())); }

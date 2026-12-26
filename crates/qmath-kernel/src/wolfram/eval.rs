@@ -14,7 +14,10 @@ use crate::cas::calculus::{
 use crate::cas::expr::{Expr, MathConst, format_f64_clean};
 use crate::cas::format::{to_latex, to_pretty, to_wolfram};
 use crate::cas::parser::parse_expr;
-use crate::cas::simplify::{Poly, apart, cancel, collect, expand, factor, simplify, together, trig_expand};
+use crate::cas::simplify::{
+    Poly, apart, cancel, collect, expand, factor, full_simplify, log_combine, power_expand,
+    simplify, together, trig_expand, trig_reduce, trig_simplify,
+};
 use crate::cas::solve::{solve_equation, solve_inequality};
 use crate::engines::{
     abstract_algebra, bio_chem_math, calculus_num, crypto_lattice, financial_actuarial,
@@ -261,6 +264,13 @@ fn extract_sym(w: &WExpr) -> MathResult<String> {
 
 fn eval_wexpr(w: &WExpr, session: &mut MathSession, default_digits: usize) -> MathResult<EvalResult> {
     match w {
+        WExpr::Compound(stmts) => {
+            let mut last = EvalResult::Symbolic(Expr::zero());
+            for s in stmts {
+                last = eval_wexpr(s, session, default_digits)?;
+            }
+            Ok(last)
+        }
         // Variable assignment: x = expr
         WExpr::Set(lhs, rhs) => {
             if let WExpr::Sym(name) = lhs.as_ref() {
@@ -315,7 +325,7 @@ fn eval_wolfram_call(
 
     match head {
         // ---- Algebra ----
-        "Simplify" | "FullSimplify" => {
+        "Simplify" => {
             let e = wexpr_to_cas(need(0)?, session)?;
             let s = cancel(&simplify(&e), None);
             Ok(EvalResult::Symbolic(s))
@@ -929,6 +939,328 @@ fn eval_wolfram_call(
                 latex: None,
                 wolfram: None,
             })
+        }
+
+        // ---- Deeper CAS & Functional Wolfram Built-ins ----
+        "FullSimplify" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            Ok(EvalResult::Symbolic(full_simplify(&e)))
+        }
+        "TrigSimplify" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            Ok(EvalResult::Symbolic(trig_simplify(&e)))
+        }
+        "TrigReduce" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            Ok(EvalResult::Symbolic(trig_reduce(&e)))
+        }
+        "PowerExpand" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            Ok(EvalResult::Symbolic(power_expand(&e)))
+        }
+        "LogCombine" => {
+            let e = wexpr_to_cas(need(0)?, session)?;
+            Ok(EvalResult::Symbolic(log_combine(&e)))
+        }
+        "Range" => {
+            let (start, end, step) = match args.len() {
+                1 => (1.0, wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?, 1.0),
+                2 => (
+                    wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?,
+                    wexpr_to_cas(need(1)?, session)?.eval_f64(&HashMap::new())?,
+                    1.0,
+                ),
+                _ => (
+                    wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?,
+                    wexpr_to_cas(need(1)?, session)?.eval_f64(&HashMap::new())?,
+                    wexpr_to_cas(need(2)?, session)?.eval_f64(&HashMap::new())?,
+                ),
+            };
+            if step == 0.0 {
+                return Err(MathError::Domain("Range step cannot be 0.".into()));
+            }
+            let mut items = Vec::new();
+            let mut cur = start;
+            while (step > 0.0 && cur <= end + 1e-12) || (step < 0.0 && cur >= end - 1e-12) {
+                if items.len() >= 1000 {
+                    return Err(MathError::Safety("Range capped at 1000 elements.".into()));
+                }
+                if (cur - cur.round()).abs() < 1e-12 {
+                    items.push(Expr::int(cur.round() as i64));
+                } else {
+                    items.push(Expr::float(cur));
+                }
+                cur += step;
+            }
+            Ok(EvalResult::Symbolic(Expr::List(items)))
+        }
+        "Table" => {
+            let body_w = need(0)?;
+            let WExpr::List(spec) = need(1)? else {
+                return Err(MathError::Parse("Table requires iterator spec {i, n} or {i, a, b}.".into()));
+            };
+            let (var, start, end, step) = match spec.len() {
+                2 => (
+                    extract_sym(&spec[0])?,
+                    1.0,
+                    wexpr_to_cas(&spec[1], session)?.eval_f64(&HashMap::new())?,
+                    1.0,
+                ),
+                3 => (
+                    extract_sym(&spec[0])?,
+                    wexpr_to_cas(&spec[1], session)?.eval_f64(&HashMap::new())?,
+                    wexpr_to_cas(&spec[2], session)?.eval_f64(&HashMap::new())?,
+                    1.0,
+                ),
+                4 => (
+                    extract_sym(&spec[0])?,
+                    wexpr_to_cas(&spec[1], session)?.eval_f64(&HashMap::new())?,
+                    wexpr_to_cas(&spec[2], session)?.eval_f64(&HashMap::new())?,
+                    wexpr_to_cas(&spec[3], session)?.eval_f64(&HashMap::new())?,
+                ),
+                _ => return Err(MathError::Parse("Table spec must be {i, n}, {i, a, b}, or {i, a, b, step}.".into())),
+            };
+            if step == 0.0 {
+                return Err(MathError::Domain("Table step cannot be 0.".into()));
+            }
+            let body = wexpr_to_cas(body_w, session)?;
+            let mut items = Vec::new();
+            let mut cur = start;
+            while (step > 0.0 && cur <= end + 1e-12) || (step < 0.0 && cur >= end - 1e-12) {
+                if items.len() >= 1000 {
+                    return Err(MathError::Safety("Table capped at 1000 elements.".into()));
+                }
+                let val_e = if (cur - cur.round()).abs() < 1e-12 {
+                    Expr::int(cur.round() as i64)
+                } else {
+                    Expr::float(cur)
+                };
+                items.push(simplify(&body.subs_one(&var, &val_e)));
+                cur += step;
+            }
+            Ok(EvalResult::Symbolic(Expr::List(items)))
+        }
+        "Map" => {
+            let fn_w = need(0)?;
+            let list_res = eval_wexpr(need(1)?, session, default_digits)?;
+            let EvalResult::Symbolic(Expr::List(items)) = list_res else {
+                return Err(MathError::Parse("Map expects a list as second argument.".into()));
+            };
+            let head_name = extract_sym(fn_w)?;
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let item_w = match item {
+                    Expr::Rat(r) if r.is_integer() => WExpr::Int(r.numer().to_string()),
+                    other => WExpr::Sym(to_wolfram(&other)),
+                };
+                match eval_wolfram_call(&head_name, &[item_w], session, default_digits)? {
+                    EvalResult::Symbolic(e) => out.push(e),
+                    EvalResult::Structured { summary, .. } => {
+                        out.push(parse_expr(&summary).unwrap_or(Expr::Sym(summary)));
+                    }
+                }
+            }
+            Ok(EvalResult::Symbolic(Expr::List(out)))
+        }
+        "Length" => {
+            let EvalResult::Symbolic(Expr::List(items)) = eval_wexpr(need(0)?, session, default_digits)? else {
+                return Err(MathError::Parse("Length expects a list.".into()));
+            };
+            Ok(EvalResult::Symbolic(Expr::int(items.len() as i64)))
+        }
+        "First" => {
+            let EvalResult::Symbolic(Expr::List(items)) = eval_wexpr(need(0)?, session, default_digits)? else {
+                return Err(MathError::Parse("First expects a list.".into()));
+            };
+            items.into_iter().next().map(EvalResult::Symbolic).ok_or_else(|| MathError::Domain("Empty list.".into()))
+        }
+        "Last" => {
+            let EvalResult::Symbolic(Expr::List(items)) = eval_wexpr(need(0)?, session, default_digits)? else {
+                return Err(MathError::Parse("Last expects a list.".into()));
+            };
+            items.into_iter().last().map(EvalResult::Symbolic).ok_or_else(|| MathError::Domain("Empty list.".into()))
+        }
+        "Reverse" => {
+            let EvalResult::Symbolic(Expr::List(mut items)) = eval_wexpr(need(0)?, session, default_digits)? else {
+                return Err(MathError::Parse("Reverse expects a list.".into()));
+            };
+            items.reverse();
+            Ok(EvalResult::Symbolic(Expr::List(items)))
+        }
+        "Sort" => {
+            let EvalResult::Symbolic(Expr::List(mut items)) = eval_wexpr(need(0)?, session, default_digits)? else {
+                return Err(MathError::Parse("Sort expects a list.".into()));
+            };
+            items.sort_by(|a, b| {
+                let fa = a.eval_f64(&HashMap::new()).unwrap_or(f64::NAN);
+                let fb = b.eval_f64(&HashMap::new()).unwrap_or(f64::NAN);
+                if fa.is_finite() && fb.is_finite() {
+                    fa.total_cmp(&fb)
+                } else {
+                    to_pretty(a).cmp(&to_pretty(b))
+                }
+            });
+            Ok(EvalResult::Symbolic(Expr::List(items)))
+        }
+        "Flatten" => {
+            fn flat_into(e: Expr, out: &mut Vec<Expr>) {
+                match e {
+                    Expr::List(xs) => { for x in xs { flat_into(x, out); } }
+                    Expr::Matrix(rs) => { for r in rs { for x in r { flat_into(x, out); } } }
+                    other => out.push(other),
+                }
+            }
+            let EvalResult::Symbolic(e) = eval_wexpr(need(0)?, session, default_digits)? else {
+                return Err(MathError::Parse("Flatten expects a list or matrix.".into()));
+            };
+            let mut out = Vec::new();
+            flat_into(e, &mut out);
+            Ok(EvalResult::Symbolic(Expr::List(out)))
+        }
+        "Take" => {
+            let EvalResult::Symbolic(Expr::List(items)) = eval_wexpr(need(0)?, session, default_digits)? else {
+                return Err(MathError::Parse("Take expects a list.".into()));
+            };
+            let n = wexpr_to_cas(need(1)?, session)?.as_i64().ok_or_else(|| MathError::Parse("Take expects integer count.".into()))?;
+            let out = if n >= 0 {
+                items.into_iter().take(n as usize).collect()
+            } else {
+                let k = (-n) as usize;
+                let start = items.len().saturating_sub(k);
+                items.into_iter().skip(start).collect()
+            };
+            Ok(EvalResult::Symbolic(Expr::List(out)))
+        }
+        "Drop" => {
+            let EvalResult::Symbolic(Expr::List(items)) = eval_wexpr(need(0)?, session, default_digits)? else {
+                return Err(MathError::Parse("Drop expects a list.".into()));
+            };
+            let n = wexpr_to_cas(need(1)?, session)?.as_i64().ok_or_else(|| MathError::Parse("Drop expects integer count.".into()))?;
+            let out = if n >= 0 {
+                items.into_iter().skip(n as usize).collect()
+            } else {
+                let k = (-n) as usize;
+                let keep = items.len().saturating_sub(k);
+                items.into_iter().take(keep).collect()
+            };
+            Ok(EvalResult::Symbolic(Expr::List(out)))
+        }
+        "Dot" => {
+            let a = simplify(&wexpr_to_cas(need(0)?, session)?);
+            let b = simplify(&wexpr_to_cas(need(1)?, session)?);
+            match (a, b) {
+                (Expr::List(va), Expr::List(vb)) => {
+                    if va.len() != vb.len() {
+                        return Err(MathError::Dimension("Vector lengths must match for Dot product.".into()));
+                    }
+                    let sum = Expr::Add(va.into_iter().zip(vb).map(|(x, y)| Expr::mul(x, y)).collect());
+                    Ok(EvalResult::Symbolic(simplify(&sum)))
+                }
+                (Expr::Matrix(ma), Expr::Matrix(mb)) => {
+                    let ja: Value = Value::Array(ma.iter().map(|r| Value::Array(r.iter().map(|c| json!(to_pretty(c))).collect())).collect());
+                    let jb: Value = Value::Array(mb.iter().map(|r| Value::Array(r.iter().map(|c| json!(to_pretty(c))).collect())).collect());
+                    let res = linalg::dispatch_linalg("multiply", &json!({ "matrix": ja, "matrix_b": jb }))?;
+                    Ok(EvalResult::Structured {
+                        summary: res.to_string(),
+                        data: res.clone(),
+                        pods: vec![Pod::new("Dot Product (Matrix)", res)],
+                        latex: None,
+                        wolfram: None,
+                    })
+                }
+                _ => Err(MathError::Dimension("Dot expects two vectors or two matrices.".into())),
+            }
+        }
+        "Binomial" => {
+            let n = wexpr_to_cas(need(0)?, session)?.as_i64().ok_or_else(|| MathError::Parse("Binomial expects integer n.".into()))?;
+            let k = wexpr_to_cas(need(1)?, session)?.as_i64().ok_or_else(|| MathError::Parse("Binomial expects integer k.".into()))?;
+            let res = number_theory::dispatch_number_theory("combinatorics", &json!({ "kind": "binomial", "n": n, "k": k }))?;
+            let bi = res["value"].as_str().unwrap_or("0").parse::<BigInt>().unwrap_or_default();
+            Ok(EvalResult::Symbolic(Expr::bigint(bi)))
+        }
+        "Factorial" => {
+            let n = wexpr_to_cas(need(0)?, session)?.as_i64().ok_or_else(|| MathError::Parse("Factorial expects non-negative integer.".into()))?;
+            if !(0..=2000).contains(&n) {
+                return Err(MathError::Safety("Factorial n must be in 0..=2000.".into()));
+            }
+            let mut acc = BigInt::from(1u8);
+            for i in 2..=(n as u64) {
+                acc *= i;
+            }
+            Ok(EvalResult::Symbolic(Expr::bigint(acc)))
+        }
+        "PolynomialQuotient" | "PolynomialRemainder" | "PolynomialGCD" => {
+            let p1e = wexpr_to_cas(need(0)?, session)?;
+            let p2e = wexpr_to_cas(need(1)?, session)?;
+            let var = args.get(2).and_then(|w| extract_sym(w).ok()).unwrap_or_else(|| "x".into());
+            let p1 = Poly::from_expr(&p1e, &var).ok_or_else(|| MathError::Domain("First arg is not a rational polynomial.".into()))?;
+            let p2 = Poly::from_expr(&p2e, &var).ok_or_else(|| MathError::Domain("Second arg is not a rational polynomial.".into()))?;
+            if head == "PolynomialGCD" {
+                Ok(EvalResult::Symbolic(p1.gcd(&p2).to_expr(&var)))
+            } else {
+                let (q, r) = p1.div_rem(&p2)?;
+                Ok(EvalResult::Symbolic(if head == "PolynomialQuotient" { q.to_expr(&var) } else { r.to_expr(&var) }))
+            }
+        }
+        "Coefficient" => {
+            let p_e = wexpr_to_cas(need(0)?, session)?;
+            let var = extract_sym(need(1)?)?;
+            let deg = args.get(2).and_then(|w| wexpr_to_cas(w, session).ok()).and_then(|e| e.as_i64()).unwrap_or(1) as usize;
+            let p = Poly::from_expr(&p_e, &var).ok_or_else(|| MathError::Domain("Expression is not a rational polynomial.".into()))?;
+            let c = p.coeffs.get(deg).cloned().unwrap_or_else(|| num_rational::BigRational::from_integer(BigInt::from(0)));
+            Ok(EvalResult::Symbolic(Expr::Rat(c)))
+        }
+        "Exponent" => {
+            let p_e = wexpr_to_cas(need(0)?, session)?;
+            let var = extract_sym(need(1)?)?;
+            let p = Poly::from_expr(&p_e, &var).ok_or_else(|| MathError::Domain("Expression is not a rational polynomial.".into()))?;
+            Ok(EvalResult::Symbolic(Expr::int(p.degree() as i64)))
+        }
+        "DSolve" => {
+            // Simple textual adapter for DSolve[a*y'' + b*y' + c*y == g, y, x] or DSolve[y' + p*y == q, y, x]
+            let ode_w = need(0)?;
+            let var = args.get(2).and_then(|w| extract_sym(w).ok()).unwrap_or_else(|| "x".into());
+            let ode_s = match ode_w {
+                WExpr::Str(s) => s.clone(),
+                other => to_pretty(&wexpr_to_cas(other, session)?),
+            };
+            let normalized = ode_s.replace(' ', "").replace("[x]", "").replace("[t]", "");
+            let (lhs_s, rhs_s) = normalized
+                .split_once("==")
+                .or_else(|| normalized.split_once('='))
+                .ok_or_else(|| MathError::Parse("DSolve expects an ODE equation like y'' + y == 0.".into()))?;
+            if lhs_s.contains("y''") {
+                // Extract coeffs of y'', y', y via polynomial in placeholder symbols
+                let sub_s = lhs_s.replace("y''", "__Y2").replace("y'", "__Y1").replace('y', "__Y0");
+                let lhs_e = expand(&parse_expr(&sub_s)?);
+                let rhs_e = parse_expr(rhs_s)?;
+                let a = Poly::from_expr(&lhs_e, "__Y2").and_then(|p| p.coeffs.get(1).cloned()).map(Expr::Rat).unwrap_or_else(Expr::zero);
+                let b = Poly::from_expr(&lhs_e, "__Y1").and_then(|p| p.coeffs.get(1).cloned()).map(Expr::Rat).unwrap_or_else(Expr::zero);
+                let c = Poly::from_expr(&lhs_e, "__Y0").and_then(|p| p.coeffs.get(1).cloned()).map(Expr::Rat).unwrap_or_else(Expr::zero);
+                let (sol, steps) = crate::cas::calculus::solve_ode_second_order_const(&a, &b, &c, Some(&rhs_e), &var, None)?;
+                Ok(EvalResult::Structured {
+                    summary: to_pretty(&sol),
+                    data: json!({ "solution": to_pretty(&sol), "steps": steps }),
+                    pods: vec![Pod::new("ODE Solution", to_pretty(&sol)).with_latex(to_latex(&sol))],
+                    latex: Some(to_latex(&sol)),
+                    wolfram: Some(to_wolfram(&sol)),
+                })
+            } else if lhs_s.contains("y'") {
+                let sub_s = lhs_s.replace("y'", "__Y1").replace('y', "__Y0");
+                let lhs_e = expand(&parse_expr(&sub_s)?);
+                let rhs_e = parse_expr(rhs_s)?;
+                let p_e = simplify(&lhs_e.subs_one("__Y1", &Expr::zero()).subs_one("__Y0", &Expr::one()));
+                let (sol, steps) = crate::cas::calculus::solve_ode_first_order_linear(&p_e, &rhs_e, &var, None)?;
+                Ok(EvalResult::Structured {
+                    summary: to_pretty(&sol),
+                    data: json!({ "solution": to_pretty(&sol), "steps": steps }),
+                    pods: vec![Pod::new("ODE Solution", to_pretty(&sol)).with_latex(to_latex(&sol))],
+                    latex: Some(to_latex(&sol)),
+                    wolfram: Some(to_wolfram(&sol)),
+                })
+            } else {
+                Err(MathError::Parse("DSolve expects y' or y'' in LHS equation; for separable/Euler-Cauchy use diff_equations.".into()))
+            }
         }
 
         // ---- Default: treat as symbolic math function or user-defined function ----

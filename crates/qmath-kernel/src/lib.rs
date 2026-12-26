@@ -22,15 +22,16 @@ use serde_json::{Value, json};
 use crate::cas::calculus::{
     curl, definite_integrate, differentiate, differentiate_n, differentiate_with_steps, divergence,
     gradient, hessian, implicit_diff, integrate, jacobian, laplacian, limit,
-    solve_ode_first_order_linear, solve_ode_second_order_const, symbolic_product, symbolic_sum,
-    taylor_series,
+    solve_ode_euler_cauchy, solve_ode_first_order_linear, solve_ode_second_order_const,
+    solve_ode_separable, symbolic_product, symbolic_sum, taylor_series,
 };
 use crate::cas::expr::{Expr, format_f64_clean};
 use crate::cas::format::{to_code, to_latex, to_pretty, to_wolfram};
 use crate::cas::parser::parse_expr;
 use crate::cas::simplify::{
-    Poly, apart, cancel, collect, complete_square, expand, factor, simplify, step_by_step_simplify,
-    together, trig_expand,
+    Poly, apart, cancel, collect, complete_square, expand, factor, full_simplify, log_combine,
+    power_expand, simplify, step_by_step_simplify, together, trig_expand, trig_reduce,
+    trig_simplify,
 };
 use crate::cas::solve::{
     numeric_roots_scan, solve_equation, solve_inequality, solve_linear_congruence,
@@ -257,9 +258,14 @@ impl QuantumMathKernel {
 
         let (res_expr, steps) = match op.to_lowercase().as_str() {
             "simplify" => (cancel(&simplify(&expr), var_hint), vec![]),
+            "full_simplify" => (full_simplify(&expr), vec![]),
             "step_by_step_simplify" => step_by_step_simplify(&expr),
             "expand" => (expand(&expr), vec![]),
             "trig_expand" => (trig_expand(&expr), vec![]),
+            "trig_simplify" => (trig_simplify(&expr), vec![]),
+            "trig_reduce" => (trig_reduce(&expr), vec![]),
+            "log_combine" => (log_combine(&expr), vec![]),
+            "power_expand" => (power_expand(&expr), vec![]),
             "factor" => (factor(&expr, var_hint), vec![]),
             "cancel" => (cancel(&expr, var_hint), vec![]),
             "together" => (together(&expr), vec![]),
@@ -715,6 +721,38 @@ impl QuantumMathKernel {
                 };
                 let ic_ref = ic_owned.as_ref().map(|(x, y, dy)| (x, y, dy));
                 let (sol, steps) = solve_ode_second_order_const(&a, &b, &c, g.as_ref(), var, ic_ref)?;
+                Ok(KernelResponse::ok("diff_equations", op, to_pretty(&sol))
+                    .with_latex(to_latex(&sol))
+                    .with_wolfram(to_wolfram(&sol))
+                    .with_steps(steps)
+                    .with_elapsed(start))
+            }
+            "ode_separable" => {
+                let f_x = self.parse_with_session(args["f_expr"].as_str().ok_or_else(|| MathError::Parse("Provide 'f_expr' for f(x).".into()))?, sname)?;
+                let g_y = self.parse_with_session(args["g_expr"].as_str().ok_or_else(|| MathError::Parse("Provide 'g_expr' for g(y).".into()))?, sname)?;
+                let x_var = args["x_var"].as_str().unwrap_or("x");
+                let y_var = args["y_var"].as_str().unwrap_or("y");
+                let ic_owned = if !args["x0"].is_null() && !args["y0"].is_null() {
+                    let x0s = args["x0"].as_str().map(String::from).unwrap_or_else(|| args["x0"].to_string());
+                    let y0s = args["y0"].as_str().map(String::from).unwrap_or_else(|| args["y0"].to_string());
+                    Some((self.parse_with_session(&x0s, sname)?, self.parse_with_session(&y0s, sname)?))
+                } else {
+                    None
+                };
+                let ic_ref = ic_owned.as_ref().map(|(a, b)| (a, b));
+                let (sol, steps) = solve_ode_separable(&f_x, &g_y, x_var, y_var, ic_ref)?;
+                Ok(KernelResponse::ok("diff_equations", op, to_pretty(&sol))
+                    .with_latex(to_latex(&sol))
+                    .with_wolfram(to_wolfram(&sol))
+                    .with_steps(steps)
+                    .with_elapsed(start))
+            }
+            "ode_euler_cauchy" => {
+                let a = self.parse_with_session(&args["a"].as_str().map(String::from).unwrap_or_else(|| args["a"].to_string()), sname)?;
+                let b = self.parse_with_session(&args["b"].as_str().map(String::from).unwrap_or_else(|| args["b"].to_string()), sname)?;
+                let c = self.parse_with_session(&args["c"].as_str().map(String::from).unwrap_or_else(|| args["c"].to_string()), sname)?;
+                let var = args["variable"].as_str().unwrap_or("x");
+                let (sol, steps) = solve_ode_euler_cauchy(&a, &b, &c, var)?;
                 Ok(KernelResponse::ok("diff_equations", op, to_pretty(&sol))
                     .with_latex(to_latex(&sol))
                     .with_wolfram(to_wolfram(&sol))

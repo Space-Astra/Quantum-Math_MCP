@@ -768,7 +768,7 @@ impl CdclSolver {
                         conflicts,
                     };
                 }
-                if conflicts & 63 == 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                if conflicts & 15 == 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d) {
                     return SatOutcomeRaw::Unknown {
                         reason: SatStopReason::Timeout,
                         conflicts,

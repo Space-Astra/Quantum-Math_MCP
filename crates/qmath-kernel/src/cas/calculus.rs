@@ -1518,7 +1518,7 @@ pub fn solve_ode_second_order_const(
         ))
     };
 
-    // Constant forcing g(x) = const -> yp = g / c (if c != 0)
+    // Simple undetermined coefficients particular solution for forcing g(x)
     let mut y_general = yh;
     if let Some(g) = forcing {
         let gs = simplify(g);
@@ -1527,8 +1527,11 @@ pub fn solve_ode_second_order_const(
                 let yp = simplify(&Expr::div(gs, c.clone()));
                 steps.push(format!("Constant particular solution: y_p = {}", to_pretty(&yp)));
                 y_general = simplify(&Expr::add(y_general, yp));
+            } else if let Some(yp) = particular_solution_2nd_order(a, b, c, &gs, var) {
+                steps.push(format!("Undetermined coefficients particular solution: y_p = {}", to_pretty(&yp)));
+                y_general = simplify(&Expr::add(y_general, yp));
             } else {
-                steps.push("Note: non-constant forcing term; use numerical ODE solver (ode_numeric) for arbitrary forcing.".into());
+                steps.push("Note: non-standard forcing term; use numerical ODE solver (ode_numeric) for arbitrary forcing.".into());
             }
         }
     }
@@ -1555,4 +1558,214 @@ pub fn solve_ode_second_order_const(
         }
     }
     Ok((y_general, steps))
+}
+
+fn eval_char_poly(a: &Expr, b: &Expr, c: &Expr, r: &Expr) -> Expr {
+    simplify(&Expr::Add(vec![
+        Expr::mul(a.clone(), Expr::pow(r.clone(), Expr::int(2))),
+        Expr::mul(b.clone(), r.clone()),
+        c.clone(),
+    ]))
+}
+
+fn particular_solution_2nd_order(a: &Expr, b: &Expr, c: &Expr, g: &Expr, var: &str) -> Option<Expr> {
+    let x = Expr::sym(var);
+    // 1. k * exp(m * x)
+    if let Some((k, exp_arg)) = extract_coeff_exp(g, var)
+        && let Some((m, off)) = as_linear(&exp_arg, var)
+        && off.is_zero()
+    {
+        let p_m = eval_char_poly(a, b, c, &m);
+        if !p_m.is_zero() {
+            return Some(simplify(&Expr::mul(Expr::div(k, p_m), Expr::call("exp", vec![exp_arg]))));
+        }
+        // Resonance: check P'(m) = 2*a*m + b
+        let dp_m = simplify(&Expr::add(Expr::mul(Expr::int(2), Expr::mul(a.clone(), m.clone())), b.clone()));
+        if !dp_m.is_zero() {
+            return Some(simplify(&Expr::Mul(vec![Expr::div(k, dp_m), x, Expr::call("exp", vec![exp_arg])])));
+        }
+        let ddp_m = simplify(&Expr::mul(Expr::int(2), a.clone()));
+        if !ddp_m.is_zero() {
+            return Some(simplify(&Expr::Mul(vec![Expr::div(k, ddp_m), Expr::pow(x, Expr::int(2)), Expr::call("exp", vec![exp_arg])])));
+        }
+    }
+    // 2. k * sin(w * x) or k * cos(w * x)
+    if let Some((k, is_sin, trig_arg)) = extract_coeff_trig(g, var)
+        && let Some((w, off)) = as_linear(&trig_arg, var)
+        && off.is_zero()
+    {
+        let w2 = simplify(&Expr::pow(w.clone(), Expr::int(2)));
+        let alpha = simplify(&Expr::sub(c.clone(), Expr::mul(a.clone(), w2)));
+        let beta = simplify(&Expr::mul(b.clone(), w));
+        let denom = simplify(&Expr::add(Expr::pow(alpha.clone(), Expr::int(2)), Expr::pow(beta.clone(), Expr::int(2))));
+        if !denom.is_zero() {
+            let s = Expr::call("sin", vec![trig_arg.clone()]);
+            let cs = Expr::call("cos", vec![trig_arg]);
+            let num = if is_sin {
+                Expr::sub(Expr::mul(alpha, s), Expr::mul(beta, cs))
+            } else {
+                Expr::add(Expr::mul(alpha, cs), Expr::mul(beta, s))
+            };
+            return Some(simplify(&Expr::mul(Expr::div(k, denom), num)));
+        }
+    }
+    // 3. Linear forcing p*x + q (when c != 0)
+    if !c.is_zero()
+        && let Some((p, q)) = as_linear(g, var)
+    {
+        let c1 = simplify(&Expr::div(p.clone(), c.clone()));
+        let c0 = simplify(&Expr::div(Expr::sub(q, Expr::mul(b.clone(), c1.clone())), c.clone()));
+        return Some(simplify(&Expr::add(Expr::mul(c1, x), c0)));
+    }
+    None
+}
+
+fn extract_coeff_exp(e: &Expr, var: &str) -> Option<(Expr, Expr)> {
+    match e {
+        Expr::Call(n, args) if n == "exp" && args.len() == 1 => Some((Expr::one(), args[0].clone())),
+        Expr::Pow(b, ex) if matches!(b.as_ref(), Expr::Const(MathConst::E)) => Some((Expr::one(), (**ex).clone())),
+        Expr::Mul(fs) => {
+            let mut coeff = Vec::new();
+            let mut exp_arg = None;
+            for f in fs {
+                if exp_arg.is_none()
+                    && let Expr::Call(n, args) = f
+                    && n == "exp"
+                    && args.len() == 1
+                {
+                    exp_arg = Some(args[0].clone());
+                } else if exp_arg.is_none()
+                    && let Expr::Pow(b, ex) = f
+                    && matches!(b.as_ref(), Expr::Const(MathConst::E))
+                {
+                    exp_arg = Some((**ex).clone());
+                } else if !f.contains_var(var) {
+                    coeff.push(f.clone());
+                } else {
+                    return None;
+                }
+            }
+            Some((simplify(&if coeff.is_empty() { Expr::one() } else { Expr::Mul(coeff) }), exp_arg?))
+        }
+        _ => None,
+    }
+}
+
+fn extract_coeff_trig(e: &Expr, var: &str) -> Option<(Expr, bool, Expr)> {
+    match e {
+        Expr::Call(n, args) if (n == "sin" || n == "cos") && args.len() == 1 => {
+            Some((Expr::one(), n == "sin", args[0].clone()))
+        }
+        Expr::Mul(fs) => {
+            let mut coeff = Vec::new();
+            let mut trig: Option<(bool, Expr)> = None;
+            for f in fs {
+                if trig.is_none()
+                    && let Expr::Call(n, args) = f
+                    && (n == "sin" || n == "cos")
+                    && args.len() == 1
+                {
+                    trig = Some((n == "sin", args[0].clone()));
+                } else if !f.contains_var(var) {
+                    coeff.push(f.clone());
+                } else {
+                    return None;
+                }
+            }
+            let (is_sin, arg) = trig?;
+            Some((simplify(&if coeff.is_empty() { Expr::one() } else { Expr::Mul(coeff) }), is_sin, arg))
+        }
+        _ => None,
+    }
+}
+
+/// Solve separable 1st-order ODE: dy/dx = f(x) * g(y), returning implicit relation ∫ dy/g(y) = ∫ f(x) dx + C1.
+pub fn solve_ode_separable(
+    f_x: &Expr,
+    g_y: &Expr,
+    x_var: &str,
+    y_var: &str,
+    ic: Option<(&Expr, &Expr)>,
+) -> MathResult<(Expr, Vec<String>)> {
+    if f_x.contains_var(y_var) {
+        return Err(MathError::Domain(format!("f({x_var}) must not depend on '{y_var}'.")));
+    }
+    if g_y.contains_var(x_var) {
+        return Err(MathError::Domain(format!("g({y_var}) must not depend on '{x_var}'.")));
+    }
+    let inv_g = simplify(&Expr::div(Expr::one(), g_y.clone()));
+    let lhs = integrate(&inv_g, y_var)?;
+    let rhs_base = integrate(f_x, x_var)?;
+    let mut steps = vec![
+        format!("Separable ODE: d{y_var}/d{x_var} = ({}) * ({})", to_pretty(f_x), to_pretty(g_y)),
+        format!("Integrate LHS: ∫ 1/({}) d{y_var} = {}", to_pretty(g_y), to_pretty(&lhs)),
+        format!("Integrate RHS: ∫ ({}) d{x_var} = {} + C1", to_pretty(f_x), to_pretty(&rhs_base)),
+    ];
+    let (rhs, c_note) = if let Some((x0, y0)) = ic {
+        let lhs0 = simplify(&lhs.subs_one(y_var, y0));
+        let rhs0 = simplify(&rhs_base.subs_one(x_var, x0));
+        let c1 = simplify(&Expr::sub(lhs0, rhs0));
+        steps.push(format!("Apply IC {y_var}({}) = {} => C1 = {}", to_pretty(x0), to_pretty(y0), to_pretty(&c1)));
+        (simplify(&Expr::add(rhs_base, c1)), "particular")
+    } else {
+        (simplify(&Expr::add(rhs_base, Expr::sym("C1"))), "general")
+    };
+    let rel = Expr::Rel(crate::cas::expr::RelOp::Eq, Box::new(lhs), Box::new(rhs));
+    steps.push(format!("Implicit {c_note} solution: {}", to_pretty(&rel)));
+    Ok((rel, steps))
+}
+
+/// Solve homogeneous 2nd-order Euler-Cauchy ODE: a*x^2*y'' + b*x*y' + c*y = 0.
+pub fn solve_ode_euler_cauchy(a: &Expr, b: &Expr, c: &Expr, var: &str) -> MathResult<(Expr, Vec<String>)> {
+    if a.is_zero() {
+        return Err(MathError::Domain("Leading coefficient 'a' must be non-zero.".into()));
+    }
+    // Indicial equation: a*m^2 + (b - a)*m + c = 0
+    let bm = simplify(&Expr::sub(b.clone(), a.clone()));
+    let mut steps = vec![format!(
+        "Euler-Cauchy indicial equation: ({})*m^2 + ({})*m + ({}) = 0",
+        to_pretty(a),
+        to_pretty(&bm),
+        to_pretty(c)
+    )];
+    let disc = simplify(&Expr::sub(
+        Expr::pow(bm.clone(), Expr::int(2)),
+        Expr::Mul(vec![Expr::int(4), a.clone(), c.clone()]),
+    ));
+    let two_a = simplify(&Expr::mul(Expr::int(2), a.clone()));
+    let x = Expr::sym(var);
+    let c1 = Expr::sym("C1");
+    let c2 = Expr::sym("C2");
+    let lnx = Expr::call("ln", vec![Expr::call("abs", vec![x.clone()])]);
+    let disc_num = disc.eval_f64(&HashMap::new()).ok();
+
+    let sol = if disc.is_zero() || disc_num.is_some_and(|d| d.abs() < 1e-13) {
+        let m = simplify(&Expr::neg(Expr::div(bm, two_a)));
+        steps.push(format!("Repeated indicial root: m = {}", to_pretty(&m)));
+        simplify(&Expr::mul(Expr::add(c1, Expr::mul(c2, lnx)), Expr::pow(x, m)))
+    } else if disc_num.is_some_and(|d| d < 0.0) {
+        let alpha = simplify(&Expr::neg(Expr::div(bm, two_a.clone())));
+        let beta = simplify(&Expr::div(Expr::sqrt(simplify(&Expr::neg(disc))), two_a));
+        steps.push(format!("Complex indicial roots: m = {} ± {}*i", to_pretty(&alpha), to_pretty(&beta)));
+        let osc = Expr::add(
+            Expr::mul(c1, Expr::call("cos", vec![simplify(&Expr::mul(beta.clone(), lnx.clone()))])),
+            Expr::mul(c2, Expr::call("sin", vec![simplify(&Expr::mul(beta, lnx))])),
+        );
+        if alpha.is_zero() {
+            simplify(&osc)
+        } else {
+            simplify(&Expr::mul(Expr::pow(x, alpha), osc))
+        }
+    } else {
+        let sd = simplify(&Expr::sqrt(disc));
+        let m1 = simplify(&Expr::div(Expr::add(Expr::neg(bm.clone()), sd.clone()), two_a.clone()));
+        let m2 = simplify(&Expr::div(Expr::sub(Expr::neg(bm), sd), two_a));
+        steps.push(format!("Distinct real indicial roots: m1 = {}, m2 = {}", to_pretty(&m1), to_pretty(&m2)));
+        simplify(&Expr::add(
+            Expr::mul(c1, Expr::pow(x.clone(), m1)),
+            Expr::mul(c2, Expr::pow(x, m2)),
+        ))
+    };
+    steps.push(format!("General solution (x > 0): y({var}) = {}", to_pretty(&sol)));
+    Ok((sol, steps))
 }

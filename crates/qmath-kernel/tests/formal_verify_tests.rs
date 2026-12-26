@@ -402,3 +402,92 @@ fn test_smt_bv_dag_cdcl_scaling_and_timeout_guard() {
     assert_eq!(u_res["reason"], "conflict_limit", "expected conflict_limit reason, got {u_res}");
     assert!(u_res["valid"].is_null());
 }
+
+#[test]
+fn test_smt_bv_multiplication_and_wall_clock_timeout() {
+    use std::time::Instant;
+
+    let k = QuantumMathKernel::new();
+
+    // 1. Word-level AC multiplication identities at 8-bit and 64-bit
+    for (width, thm) in [
+        (8u64, "x * y == y * x"),
+        (64, "x * y == y * x"),
+        (64, "(x * y) * z == x * (y * z)"),
+        (64, "x * y - y * x == 0"),
+    ] {
+        let t0 = Instant::now();
+        let r = k.dispatch("formal_verify", &json!({
+            "operation": "smt_bv",
+            "bit_width": width,
+            "theorem": thm
+        }));
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(r.ok, "w={width} thm={thm} err: {:?}", r.error);
+        let res = r.result.unwrap();
+        assert_eq!(res["status"], "PROVED", "w={width} thm={thm}: {res}");
+        assert!(ms < 5.0, "w={width} thm={thm} too slow: {ms:.3} ms");
+    }
+
+    // 2. Non-AC identities exercising real bit-blasted multiplication + CDCL
+    let sh = k.dispatch("formal_verify", &json!({
+        "operation": "smt_bv",
+        "bit_width": 32,
+        "theorem": "2 * x == x << 1"
+    }));
+    assert!(sh.ok, "err: {:?}", sh.error);
+    assert_eq!(sh.result.unwrap()["status"], "PROVED");
+
+    let dist = k.dispatch("formal_verify", &json!({
+        "operation": "smt_bv",
+        "bit_width": 4,
+        "theorem": "x * (y + z) == x * y + x * z"
+    }));
+    assert!(dist.ok, "err: {:?}", dist.error);
+    assert_eq!(dist.result.unwrap()["status"], "PROVED");
+
+    // 3. SAT integer factoring constraint over 8-bit unsigned multiplication
+    let sat = k.dispatch("formal_verify", &json!({
+        "operation": "smt_bv",
+        "bit_width": 8,
+        "prove": false,
+        "theorem": "x * y == 15 && x > 1 && y > 1"
+    }));
+    assert!(sat.ok, "err: {:?}", sat.error);
+    let sres = sat.result.unwrap();
+    assert_eq!(sres["status"], "SAT");
+    let x = sres["model"]["x"]["unsigned"].as_u64().unwrap();
+    let y = sres["model"]["y"]["unsigned"].as_u64().unwrap();
+    assert_eq!((x * y) & 0xFF, 15, "expected x*y ≡ 15 (mod 256), got {x}*{y}={}", x * y);
+    assert!(x > 1 && y > 1);
+
+    // 4. Overflow refutation on 8-bit multiplication
+    let refu = k.dispatch("formal_verify", &json!({
+        "operation": "smt_bv",
+        "bit_width": 8,
+        "theorem": "x * y >= x"
+    }));
+    assert!(refu.ok, "err: {:?}", refu.error);
+    let rres = refu.result.unwrap();
+    assert_eq!(rres["status"], "REFUTED");
+    let rx = rres["counterexample"]["x"]["unsigned"].as_u64().unwrap();
+    let ry = rres["counterexample"]["y"]["unsigned"].as_u64().unwrap();
+    assert!(((rx * ry) & 0xFF) < rx, "invalid 8-bit mul overflow cex: x={rx}, y={ry}");
+
+    // 5. Real wall-clock timeout path: 64-bit distributivity with tight timeout_ms=50
+    let t0 = Instant::now();
+    let to = k.dispatch("formal_verify", &json!({
+        "operation": "smt_bv",
+        "bit_width": 64,
+        "theorem": "x * (y + z) == x * y + x * z",
+        "timeout_ms": 50,
+        "max_conflicts": 5_000_000
+    }));
+    let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(to.ok, "err: {:?}", to.error);
+    let tres = to.result.unwrap();
+    assert_eq!(tres["status"], "UNKNOWN", "expected UNKNOWN on timeout, got {tres}");
+    assert_eq!(tres["reason"], "timeout", "expected reason=timeout, got {tres}");
+    assert!(tres["valid"].is_null());
+    assert!(wall_ms < 1000.0, "timeout did not abort promptly: {wall_ms:.1} ms");
+}

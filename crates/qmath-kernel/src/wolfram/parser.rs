@@ -27,6 +27,7 @@ pub enum WExpr {
     Pow(Box<WExpr>, Box<WExpr>),
     Rel(RelOp, Box<WExpr>, Box<WExpr>),
     Factorial(Box<WExpr>),
+    Compound(Vec<WExpr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +52,10 @@ enum WTok {
     Comma,
     Arrow,       // ->
     ReplaceAll,  // /.
+    Postfix,     // //
+    MapOp,       // /@
+    At,          // @
+    Dot,         // .
     Set,         // =
     SetDelayed,  // :=
     Eq,          // ==
@@ -174,10 +179,16 @@ fn tokenize_wolfram(input: &str) -> MathResult<Vec<WTok>> {
             '/' => {
                 if i + 1 < chars.len() && chars[i + 1] == '.' {
                     toks.push(WTok::ReplaceAll); i += 2;
+                } else if i + 1 < chars.len() && chars[i + 1] == '/' {
+                    toks.push(WTok::Postfix); i += 2;
+                } else if i + 1 < chars.len() && chars[i + 1] == '@' {
+                    toks.push(WTok::MapOp); i += 2;
                 } else {
                     toks.push(WTok::Slash); i += 1;
                 }
             }
+            '@' => { toks.push(WTok::At); i += 1; }
+            '.' => { toks.push(WTok::Dot); i += 1; }
             '^' => { toks.push(WTok::Caret); i += 1; }
             '!' => {
                 if i + 1 < chars.len() && chars[i + 1] == '=' {
@@ -250,21 +261,25 @@ impl WParser {
     fn leave(&mut self) { self.depth = self.depth.saturating_sub(1); }
 
     fn parse_stmt(&mut self) -> MathResult<WExpr> {
-        let mut last = self.parse_assign()?;
+        let mut stmts = vec![self.parse_assign()?];
         while matches!(self.peek(), WTok::Semicolon) {
             self.next();
             if matches!(self.peek(), WTok::Eof) {
                 break;
             }
-            last = self.parse_assign()?;
+            stmts.push(self.parse_assign()?);
         }
-        Ok(last)
+        Ok(if stmts.len() == 1 {
+            stmts.pop().unwrap()
+        } else {
+            WExpr::Compound(stmts)
+        })
     }
 
     fn parse_assign(&mut self) -> MathResult<WExpr> {
         self.enter()?;
         let res = (|| {
-            let lhs = self.parse_replace()?;
+            let lhs = self.parse_postfix_apply()?;
             match self.peek() {
                 WTok::Set => {
                     self.next();
@@ -279,6 +294,19 @@ impl WParser {
         })();
         self.leave();
         res
+    }
+
+    fn parse_postfix_apply(&mut self) -> MathResult<WExpr> {
+        let mut lhs = self.parse_replace()?;
+        while matches!(self.peek(), WTok::Postfix) {
+            self.next();
+            let rhs = self.parse_replace()?;
+            lhs = match rhs {
+                WExpr::Sym(head) => WExpr::Call(head, vec![lhs]),
+                other => WExpr::Call("Apply".into(), vec![other, lhs]),
+            };
+        }
+        Ok(lhs)
     }
 
     fn parse_replace(&mut self) -> MathResult<WExpr> {
@@ -327,16 +355,26 @@ impl WParser {
 
     fn parse_add(&mut self) -> MathResult<WExpr> {
         self.enter()?;
-        let mut terms = vec![self.parse_mul()?];
+        let mut terms = vec![self.parse_dot()?];
         loop {
             match self.peek() {
-                WTok::Plus => { self.next(); terms.push(self.parse_mul()?); }
-                WTok::Minus => { self.next(); terms.push(WExpr::Neg(Box::new(self.parse_mul()?))); }
+                WTok::Plus => { self.next(); terms.push(self.parse_dot()?); }
+                WTok::Minus => { self.next(); terms.push(WExpr::Neg(Box::new(self.parse_dot()?))); }
                 _ => break,
             }
         }
         self.leave();
         Ok(if terms.len() == 1 { terms.into_iter().next().unwrap() } else { WExpr::Add(terms) })
+    }
+
+    fn parse_dot(&mut self) -> MathResult<WExpr> {
+        let mut lhs = self.parse_mul()?;
+        while matches!(self.peek(), WTok::Dot) {
+            self.next();
+            let rhs = self.parse_mul()?;
+            lhs = WExpr::Call("Dot".into(), vec![lhs, rhs]);
+        }
+        Ok(lhs)
     }
 
     fn parse_mul(&mut self) -> MathResult<WExpr> {
@@ -377,10 +415,30 @@ impl WParser {
         let res = match self.peek() {
             WTok::Plus => { self.next(); self.parse_unary() }
             WTok::Minus => { self.next(); self.parse_unary().map(|e| WExpr::Neg(Box::new(e))) }
-            _ => self.parse_pow(),
+            _ => self.parse_prefix_apply(),
         };
         self.leave();
         res
+    }
+
+    fn parse_prefix_apply(&mut self) -> MathResult<WExpr> {
+        let lhs = self.parse_pow()?;
+        match self.peek() {
+            WTok::At => {
+                self.next();
+                let rhs = self.parse_unary()?;
+                match lhs {
+                    WExpr::Sym(head) => Ok(WExpr::Call(head, vec![rhs])),
+                    other => Ok(WExpr::Call("Apply".into(), vec![other, rhs])),
+                }
+            }
+            WTok::MapOp => {
+                self.next();
+                let rhs = self.parse_unary()?;
+                Ok(WExpr::Call("Map".into(), vec![lhs, rhs]))
+            }
+            _ => Ok(lhs),
+        }
     }
 
     fn parse_pow(&mut self) -> MathResult<WExpr> {

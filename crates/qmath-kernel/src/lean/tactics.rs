@@ -1,11 +1,13 @@
-//! Interactive Goal-Directed Lean 4 Tactic Engine (22 authentic Lean 4 / Mathlib tactics).
+//! Interactive Goal-Directed Lean 4 Tactic Engine (27 authentic Lean 4 / Mathlib tactics).
 //!
 //! Tactics: `intro`/`intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor`, `left`, `right`,
 //! `cases`, `induction`, `have`, `use`, `rw`, `simp`, `ring`, `linarith`, `omega`, `nlinarith`/`positivity`,
-//! `tauto`/`decide`, `bv_decide`, `contradiction`, `exfalso`, `symm`, `trans`, `sorry`.
+//! `tauto`/`decide`, `bv_decide`, `contradiction`, `exfalso`, `symm`, `trans`,
+//! `norm_num`, `field_simp`, `push_neg`, `by_contra`, `obtain`/`rcases`, `sorry`.
 
 use std::collections::BTreeSet;
 
+use num_traits::{Signed, Zero};
 use serde_json::{Value, json};
 
 use crate::cas::parser::parse_expr;
@@ -751,16 +753,171 @@ impl ProofState {
                 Err(MathError::Eval("Tactic 'trans' requires an equality goal `a = c`.".into()))
             }
 
+            "norm_num" => {
+                let s = goal.target.pretty();
+                if let Some((lhs_s, rhs_s, op)) = split_lean_cmp(&s) {
+                    let l = crate::cas::simplify::simplify(&crate::cas::parser::parse_expr(lhs_s)?);
+                    let r = crate::cas::simplify::simplify(&crate::cas::parser::parse_expr(rhs_s)?);
+                    let diff = crate::cas::simplify::simplify(&crate::cas::expr::Expr::sub(l.clone(), r.clone()));
+                    let ok = match (op, diff.as_rational()) {
+                        ("=", Some(d)) => d.is_zero(),
+                        ("!=", Some(d)) => !d.is_zero(),
+                        ("<=", Some(d)) => !d.is_positive(),
+                        ("<", Some(d)) => d.is_negative(),
+                        (">=", Some(d)) => !d.is_negative(),
+                        (">", Some(d)) => d.is_positive(),
+                        _ => false,
+                    };
+                    if ok {
+                        return Ok(Some(format!("norm_num: proved exact rational relation `{lhs_s} {op} {rhs_s}`")));
+                    }
+                    return Err(MathError::Eval(format!("Tactic 'norm_num' could not prove `{s}` (lhs={}, rhs={}).", crate::cas::format::to_pretty(&l), crate::cas::format::to_pretty(&r))));
+                }
+                Err(MathError::Eval(format!("Tactic 'norm_num' expects a closed numeric equality/inequality, got `{s}`.")))
+            }
+
+            "field_simp" => {
+                let w = env.whnf(&goal.target);
+                let (h, args) = w.split_app();
+                if matches!(h, Term::Const(c) if c == "Eq") && args.len() == 3 {
+                    let ls = args[1].pretty();
+                    let rs = args[2].pretty();
+                    let le = crate::cas::parser::parse_expr(&ls)?;
+                    let re = crate::cas::parser::parse_expr(&rs)?;
+                    let lc = crate::cas::simplify::cancel(&crate::cas::simplify::together(&le), None);
+                    let rc = crate::cas::simplify::cancel(&crate::cas::simplify::together(&re), None);
+                    let diff = crate::cas::simplify::cancel(&crate::cas::simplify::expand(&crate::cas::expr::Expr::sub(lc.clone(), rc.clone())), None);
+                    if diff.is_zero() || lc == rc {
+                        return Ok(Some(format!("field_simp: closed rational identity `{}` = `{}`", crate::cas::format::to_pretty(&lc), crate::cas::format::to_pretty(&rc))));
+                    }
+                    return Err(MathError::Eval(format!("Tactic 'field_simp' reduced difference to `{}` (non-zero).", crate::cas::format::to_pretty(&diff))));
+                }
+                Err(MathError::Eval("Tactic 'field_simp' requires an equality goal `a = b`.".into()))
+            }
+
+            "push_neg" => {
+                let target_hyp = rest.trim().strip_prefix("at ").map(str::trim);
+                if let Some(hname) = target_hyp {
+                    let mut ctx = goal.ctx.clone();
+                    let Some(pos) = ctx.iter().position(|(n, _)| n == hname) else {
+                        return Err(MathError::Eval(format!("Hypothesis '{hname}' not found.")));
+                    };
+                    let pushed = push_neg_term(env, &ctx[pos].1);
+                    ctx[pos].1 = pushed;
+                    self.goals.insert(0, Goal { label: goal.label, ctx, target: goal.target });
+                    return Ok(None);
+                }
+                let pushed = push_neg_term(env, &goal.target);
+                self.goals.insert(0, Goal { label: goal.label, ctx: goal.ctx, target: pushed });
+                Ok(None)
+            }
+
+            "by_contra" => {
+                let hname = if rest.trim().is_empty() { "h_contra".to_string() } else { rest.trim().to_string() };
+                let mut ctx = goal.ctx.clone();
+                let neg_ty = Term::pi("_", goal.target.clone(), Term::cnst("False"));
+                ctx.push((hname, neg_ty));
+                self.goals.insert(0, Goal { label: goal.label, ctx, target: Term::cnst("False") });
+                Ok(None)
+            }
+
+            "obtain" | "rcases" => {
+                // Parse `obtain ⟨a, b⟩ := h` or `rcases h with ⟨a, b⟩`
+                let (hname, names) = if head == "obtain" {
+                    let (pat, rhs) = rest.split_once(":=").ok_or_else(|| MathError::Parse("Usage: obtain ⟨a, b⟩ := h".into()))?;
+                    (rhs.trim(), parse_angle_names(pat))
+                } else {
+                    let (lhs, pat) = rest.split_once("with").ok_or_else(|| MathError::Parse("Usage: rcases h with ⟨a, b⟩".into()))?;
+                    (lhs.trim(), parse_angle_names(pat))
+                };
+                if names.len() < 2 {
+                    return Err(MathError::Parse("Expected ⟨a, b⟩ pattern with at least 2 bindings.".into()));
+                }
+                let Some(hty) = goal.lookup(hname).cloned() else {
+                    return Err(MathError::Eval(format!("Hypothesis '{hname}' not found.")));
+                };
+                let w = env.whnf(&hty);
+                let (h, args) = w.split_app();
+                if matches!(h, Term::Const(c) if c == "And" || c == "Prod") && args.len() == 2 {
+                    let mut ctx = goal.ctx.clone();
+                    ctx.push((names[0].clone(), args[0].clone()));
+                    ctx.push((names[1].clone(), args[1].clone()));
+                    self.goals.insert(0, Goal { label: goal.label, ctx, target: goal.target });
+                    return Ok(None);
+                }
+                if matches!(h, Term::Const(c) if c == "Exists") && args.len() == 2
+                    && let Term::Lam { param: bname, ty, body, .. } = args[1]
+                {
+                    let mut ctx = goal.ctx.clone();
+                    let wname = names[0].clone();
+                    ctx.push((wname.clone(), (**ty).clone()));
+                    ctx.push((names[1].clone(), body.subst(bname, &Term::Var(wname))));
+                    self.goals.insert(0, Goal { label: goal.label, ctx, target: goal.target });
+                    return Ok(None);
+                }
+                Err(MathError::Eval(format!("Tactic '{head}' supports `And`/`Prod`/`Exists`, got `{}`.", hty.pretty())))
+            }
+
             "sorry" => {
                 self.used_sorry = true;
                 Ok(Some("WARNING: goal skipped with `sorry` (UNPROVED!)".into()))
             }
 
             other => Err(MathError::Unsupported(format!(
-                "Unknown Lean tactic '{other}'. Supported: intro, intros, exact, apply, assumption, rfl, constructor, left, right, cases, induction, have, use, rw, simp, ring, linarith, omega, nlinarith, positivity, tauto, decide, bv_decide, contradiction, exfalso, symm, trans, sorry."
+                "Unknown Lean tactic '{other}'. Supported: intro, intros, exact, apply, assumption, rfl, constructor, left, right, cases, induction, have, use, rw, simp, ring, linarith, omega, nlinarith, positivity, tauto, decide, bv_decide, norm_num, field_simp, push_neg, by_contra, obtain, rcases, contradiction, exfalso, symm, trans, sorry."
             ))),
         }
     }
+}
+
+fn split_lean_cmp(s: &str) -> Option<(&str, &str, &'static str)> {
+    for (pat, norm) in [
+        (" ≠ ", "!="), (" != ", "!="), (" ≤ ", "<="), (" <= ", "<="),
+        (" ≥ ", ">="), (" >= ", ">="), (" = ", "="), (" < ", "<"), (" > ", ">"),
+    ] {
+        if let Some((a, b)) = s.split_once(pat) {
+            return Some((a.trim(), b.trim(), norm));
+        }
+    }
+    None
+}
+
+fn parse_angle_names(pat: &str) -> Vec<String> {
+    let trimmed = pat.trim().trim_matches(|c| matches!(c, '⟨' | '⟩' | '<' | '>' | '(' | ')'));
+    trimmed.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+fn push_neg_term(env: &LeanEnv, ty: &Term) -> Term {
+    let w = env.whnf(ty);
+    if let Term::Pi { ty: dom, body, .. } = w.clone()
+        && *body == Term::cnst("False")
+    {
+        let dw = env.whnf(&dom);
+        // Double negation: ¬¬P -> P
+        if let Term::Pi { ty: inner_dom, body: inner_body, .. } = dw.clone()
+            && *inner_body == Term::cnst("False")
+        {
+            return (*inner_dom).clone();
+        }
+        let (dh, dargs) = dw.split_app();
+        // De Morgan: ¬(A ∧ B) -> ¬A ∨ ¬B, ¬(A ∨ B) -> ¬A ∧ ¬B
+        if matches!(dh, Term::Const(c) if c == "And") && dargs.len() == 2 {
+            let na = Term::pi("_", dargs[0].clone(), Term::cnst("False"));
+            let nb = Term::pi("_", dargs[1].clone(), Term::cnst("False"));
+            return Term::app(Term::app(Term::cnst("Or"), na), nb);
+        }
+        if matches!(dh, Term::Const(c) if c == "Or") && dargs.len() == 2 {
+            let na = Term::pi("_", dargs[0].clone(), Term::cnst("False"));
+            let nb = Term::pi("_", dargs[1].clone(), Term::cnst("False"));
+            return Term::app(Term::app(Term::cnst("And"), na), nb);
+        }
+        // ¬(A → B) -> A ∧ ¬B
+        if let Term::Pi { ty: a, body: b, .. } = dw {
+            let nb = Term::pi("_", (*b).clone(), Term::cnst("False"));
+            return Term::app(Term::app(Term::cnst("And"), (*a).clone()), nb);
+        }
+    }
+    ty.clone()
 }
 
 fn split_tactic_head(cmd: &str) -> (&str, &str) {

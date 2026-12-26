@@ -372,6 +372,12 @@ fn simplify_pow(base: &Expr, exp: &Expr) -> Expr {
     if exp.is_one() {
         return base.clone();
     }
+    // Rationalize quadratic surd denominators: 1 / (a + b*sqrt(d)) -> (a - b*sqrt(d)) / (a^2 - b^2*d)
+    if exp.is_neg_one()
+        && let Some(rat) = rationalize_surd_denom(base)
+    {
+        return rat;
+    }
     if base.is_one() {
         return Expr::one();
     }
@@ -1681,4 +1687,460 @@ pub fn step_by_step_simplify(expr: &Expr) -> (Expr, Vec<String>) {
         steps.push("Expression is already in canonical simplified form.".into());
     }
     (final_expr, steps)
+}
+
+/// Extract `(a, b, d)` from `a + b*sqrt(d)` where `a, b, d` are exact rationals (`b != 0`, `d > 0`).
+fn parse_surd_binomial(e: &Expr) -> Option<(BigRational, BigRational, BigRational)> {
+    let Expr::Add(terms) = e else {
+        // Pure b*sqrt(d) case
+        if let Some((b, d)) = parse_surd_term(e) {
+            return Some((BigRational::zero(), b, d));
+        }
+        return None;
+    };
+    if terms.len() != 2 {
+        return None;
+    }
+    if let (Some(a), Some((b, d))) = (terms[0].as_rational(), parse_surd_term(&terms[1])) {
+        return Some((a.clone(), b, d));
+    }
+    if let (Some(a), Some((b, d))) = (terms[1].as_rational(), parse_surd_term(&terms[0])) {
+        return Some((a.clone(), b, d));
+    }
+    None
+}
+
+fn parse_surd_term(e: &Expr) -> Option<(BigRational, BigRational)> {
+    if let Expr::Pow(b, ex) = e
+        && *ex.as_ref() == Expr::rat(1, 2)
+        && let Some(d) = b.as_rational()
+        && d.is_positive()
+    {
+        return Some((BigRational::one(), d.clone()));
+    }
+    if let Expr::Mul(fs) = e
+        && fs.len() == 2
+    {
+        if let (Some(c), Expr::Pow(b, ex)) = (fs[0].as_rational(), &fs[1])
+            && *ex.as_ref() == Expr::rat(1, 2)
+            && let Some(d) = b.as_rational()
+            && d.is_positive()
+        {
+            return Some((c.clone(), d.clone()));
+        }
+        if let (Some(c), Expr::Pow(b, ex)) = (fs[1].as_rational(), &fs[0])
+            && *ex.as_ref() == Expr::rat(1, 2)
+            && let Some(d) = b.as_rational()
+            && d.is_positive()
+        {
+            return Some((c.clone(), d.clone()));
+        }
+    }
+    None
+}
+
+fn rationalize_surd_denom(denom: &Expr) -> Option<Expr> {
+    let (a, b, d) = parse_surd_binomial(denom)?;
+    let norm = &a * &a - &b * &b * &d;
+    if norm.is_zero() {
+        return None;
+    }
+    let rad = Expr::Pow(Box::new(Expr::Rat(d)), Box::new(Expr::rat(1, 2)));
+    let c1 = a / &norm;
+    let c2 = -b / &norm;
+    if c1.is_zero() {
+        return Some(simplify_mul(&[Expr::Rat(c2), rad]));
+    }
+    Some(simplify_add(&[Expr::Rat(c1), simplify_mul(&[Expr::Rat(c2), rad])]))
+}
+
+/// Structural AST complexity score used by `full_simplify` and `trig_simplify`.
+pub fn ast_complexity(e: &Expr) -> usize {
+    match e {
+        Expr::Rat(r) => 1 + usize::from(!r.is_integer()),
+        Expr::Float(_) | Expr::Const(_) | Expr::Sym(_) => 1,
+        Expr::Add(ts) => 1 + ts.iter().map(ast_complexity).sum::<usize>(),
+        Expr::Mul(fs) => 1 + fs.iter().map(ast_complexity).sum::<usize>(),
+        Expr::Pow(b, ex) => 2 + ast_complexity(b) + ast_complexity(ex),
+        Expr::Call(_, args) => 3 + args.iter().map(ast_complexity).sum::<usize>(),
+        Expr::Rel(_, l, r) => 2 + ast_complexity(l) + ast_complexity(r),
+        Expr::List(xs) => 1 + xs.iter().map(ast_complexity).sum::<usize>(),
+        Expr::Matrix(rows) => 2 + rows.iter().flatten().map(ast_complexity).sum::<usize>(),
+    }
+}
+
+fn trig_to_sin_cos(e: &Expr) -> Expr {
+    match e {
+        Expr::Call(name, args) if args.len() == 1 => {
+            let u = trig_to_sin_cos(&args[0]);
+            match name.as_str() {
+                "tan" => Expr::div(Expr::call("sin", vec![u.clone()]), Expr::call("cos", vec![u])),
+                "cot" => Expr::div(Expr::call("cos", vec![u.clone()]), Expr::call("sin", vec![u])),
+                "sec" => Expr::div(Expr::one(), Expr::call("cos", vec![u])),
+                "csc" => Expr::div(Expr::one(), Expr::call("sin", vec![u])),
+                _ => Expr::Call(name.clone(), vec![u]),
+            }
+        }
+        Expr::Add(ts) => Expr::Add(ts.iter().map(trig_to_sin_cos).collect()),
+        Expr::Mul(fs) => Expr::Mul(fs.iter().map(trig_to_sin_cos).collect()),
+        Expr::Pow(b, ex) => Expr::Pow(Box::new(trig_to_sin_cos(b)), Box::new(trig_to_sin_cos(ex))),
+        Expr::Call(name, args) => Expr::Call(name.clone(), args.iter().map(trig_to_sin_cos).collect()),
+        _ => e.clone(),
+    }
+}
+
+fn trig_local_rules(e: &Expr) -> Expr {
+    match e {
+        Expr::Add(ts) => {
+            let sts: Vec<Expr> = ts.iter().map(trig_local_rules).collect();
+            let s = simplify(&Expr::Add(sts));
+            if let Expr::Add(ref items) = s {
+                // 1 - sin(u)^2 -> cos(u)^2, 1 - cos(u)^2 -> sin(u)^2
+                // 1 + sinh(u)^2 -> cosh(u)^2, cosh(u)^2 - 1 -> sinh(u)^2
+                // cos(u)^2 - sin(u)^2 -> cos(2u)
+                if items.len() == 2 {
+                    let (a, b) = (&items[0], &items[1]);
+                    if let Some(u) = match_trig_sq_coeff(a, b, "sin", 1, -1) {
+                        return simplify(&Expr::pow(Expr::call("cos", vec![u]), Expr::int(2)));
+                    }
+                    if let Some(u) = match_trig_sq_coeff(a, b, "cos", 1, -1) {
+                        return simplify(&Expr::pow(Expr::call("sin", vec![u]), Expr::int(2)));
+                    }
+                    if let Some(u) = match_trig_sq_coeff(a, b, "sinh", 1, 1) {
+                        return simplify(&Expr::pow(Expr::call("cosh", vec![u]), Expr::int(2)));
+                    }
+                    if let Some(u) = match_trig_sq_coeff(a, b, "cosh", -1, 1) {
+                        return simplify(&Expr::pow(Expr::call("sinh", vec![u]), Expr::int(2)));
+                    }
+                    if let Some(u) = match_trig_sq_pair(a, b, "cos", "sin", 1, -1) {
+                        return simplify(&Expr::call("cos", vec![simplify(&Expr::mul(Expr::int(2), u))]));
+                    }
+                    if let Some(u) = match_trig_sq_pair(a, b, "sin", "cos", -1, 1) {
+                        return simplify(&Expr::call("cos", vec![simplify(&Expr::mul(Expr::int(2), u))]));
+                    }
+                    if let Some(u) = match_trig_sq_pair(a, b, "sec", "tan", 1, -1) {
+                        let _ = u;
+                        return Expr::one();
+                    }
+                    if let Some(u) = match_trig_sq_pair(a, b, "csc", "cot", 1, -1) {
+                        let _ = u;
+                        return Expr::one();
+                    }
+                }
+            }
+            s
+        }
+        Expr::Mul(fs) => {
+            let sfs: Vec<Expr> = fs.iter().map(trig_local_rules).collect();
+            let s = simplify(&Expr::Mul(sfs));
+            // 2*sin(u)*cos(u) -> sin(2*u)
+            if let Expr::Mul(ref items) = s {
+                let mut coeff = BigRational::one();
+                let mut sin_u: Option<Expr> = None;
+                let mut cos_u: Option<Expr> = None;
+                let mut rest = Vec::new();
+                for it in items {
+                    if let Some(r) = it.as_rational() {
+                        coeff *= r;
+                    } else if sin_u.is_none()
+                        && let Expr::Call(n, a) = it
+                        && n == "sin"
+                        && a.len() == 1
+                    {
+                        sin_u = Some(a[0].clone());
+                    } else if cos_u.is_none()
+                        && let Expr::Call(n, a) = it
+                        && n == "cos"
+                        && a.len() == 1
+                    {
+                        cos_u = Some(a[0].clone());
+                    } else {
+                        rest.push(it.clone());
+                    }
+                }
+                if let (Some(su), Some(cu)) = (sin_u, cos_u)
+                    && su == cu
+                {
+                    let half = coeff / BigRational::from_integer(BigInt::from(2));
+                    let mut out = Vec::new();
+                    if !half.is_one() {
+                        out.push(Expr::Rat(half));
+                    }
+                    out.push(Expr::call("sin", vec![simplify(&Expr::mul(Expr::int(2), su))]));
+                    out.extend(rest);
+                    return simplify(&if out.len() == 1 { out.pop().unwrap() } else { Expr::Mul(out) });
+                }
+            }
+            s
+        }
+        Expr::Pow(b, ex) => simplify(&Expr::Pow(Box::new(trig_local_rules(b)), Box::new(trig_local_rules(ex)))),
+        Expr::Call(n, args) => simplify(&Expr::Call(n.clone(), args.iter().map(trig_local_rules).collect())),
+        _ => e.clone(),
+    }
+}
+
+fn match_trig_sq_coeff(a: &Expr, b: &Expr, fname: &str, c_const: i64, c_trig: i64) -> Option<Expr> {
+    let check = |c: &Expr, t: &Expr| -> Option<Expr> {
+        if c.as_i64() != Some(c_const) {
+            return None;
+        }
+        let (rc, fc, base) = split_numeric_coeff(t);
+        if fc.is_some() || rc != BigRational::from_integer(BigInt::from(c_trig)) {
+            return None;
+        }
+        if let Expr::Pow(pb, pe) = base
+            && pe.as_i64() == Some(2)
+            && let Expr::Call(n, args) = pb.as_ref()
+            && n == fname
+            && args.len() == 1
+        {
+            return Some(args[0].clone());
+        }
+        None
+    };
+    check(a, b).or_else(|| check(b, a))
+}
+
+fn match_trig_sq_pair(a: &Expr, b: &Expr, f1: &str, f2: &str, c1: i64, c2: i64) -> Option<Expr> {
+    let extract = |t: &Expr, fname: &str, coeff: i64| -> Option<Expr> {
+        let (rc, fc, base) = split_numeric_coeff(t);
+        if fc.is_some() || rc != BigRational::from_integer(BigInt::from(coeff)) {
+            return None;
+        }
+        if let Expr::Pow(pb, pe) = base
+            && pe.as_i64() == Some(2)
+            && let Expr::Call(n, args) = pb.as_ref()
+            && n == fname
+            && args.len() == 1
+        {
+            return Some(args[0].clone());
+        }
+        None
+    };
+    if let (Some(u1), Some(u2)) = (extract(a, f1, c1), extract(b, f2, c2))
+        && u1 == u2
+    {
+        return Some(u1);
+    }
+    if let (Some(u1), Some(u2)) = (extract(b, f1, c1), extract(a, f2, c2))
+        && u1 == u2
+    {
+        return Some(u1);
+    }
+    None
+}
+
+/// Trigonometric & hyperbolic simplification (Pythagorean, double-angle, tan/sec/csc/cot ratios).
+pub fn trig_simplify(expr: &Expr) -> Expr {
+    let base = simplify(expr);
+    let mut best = trig_local_rules(&base);
+    let sc_raw = trig_to_sin_cos(&base);
+    let sc = cancel(&together(&trig_local_rules(&simplify(&sc_raw))), None);
+    let sc2 = trig_local_rules(&simplify(&expand(&sc)));
+    for cand in [sc, sc2] {
+        if ast_complexity(&cand) < ast_complexity(&best) {
+            best = cand;
+        }
+    }
+    best
+}
+
+/// Trigonometric power reduction and product-to-sum identities.
+pub fn trig_reduce(expr: &Expr) -> Expr {
+    let e = simplify(expr);
+    match e {
+        Expr::Pow(b, ex) if ex.as_i64() == Some(2) => {
+            if let Expr::Call(n, args) = b.as_ref()
+                && args.len() == 1
+            {
+                let two_u = simplify(&Expr::mul(Expr::int(2), args[0].clone()));
+                if n == "sin" {
+                    return simplify(&Expr::div(Expr::sub(Expr::one(), Expr::call("cos", vec![two_u])), Expr::int(2)));
+                }
+                if n == "cos" {
+                    return simplify(&Expr::div(Expr::add(Expr::one(), Expr::call("cos", vec![two_u])), Expr::int(2)));
+                }
+            }
+            Expr::Pow(b, ex)
+        }
+        Expr::Mul(fs) => {
+            let mut trig_idx: Vec<(usize, String, Expr)> = Vec::new();
+            for (i, f) in fs.iter().enumerate() {
+                if let Expr::Call(n, args) = f
+                    && args.len() == 1
+                    && (n == "sin" || n == "cos")
+                {
+                    trig_idx.push((i, n.clone(), args[0].clone()));
+                }
+            }
+            if trig_idx.len() >= 2 {
+                let (i1, ref n1, ref u) = trig_idx[0];
+                let (i2, ref n2, ref v) = trig_idx[1];
+                let sum_uv = simplify(&Expr::add(u.clone(), v.clone()));
+                let dif_uv = simplify(&Expr::sub(u.clone(), v.clone()));
+                let prod_sum = match (n1.as_str(), n2.as_str()) {
+                    ("sin", "cos") => Expr::div(
+                        Expr::add(Expr::call("sin", vec![sum_uv]), Expr::call("sin", vec![dif_uv])),
+                        Expr::int(2),
+                    ),
+                    ("cos", "sin") => Expr::div(
+                        Expr::sub(Expr::call("sin", vec![sum_uv]), Expr::call("sin", vec![dif_uv])),
+                        Expr::int(2),
+                    ),
+                    ("cos", "cos") => Expr::div(
+                        Expr::add(Expr::call("cos", vec![dif_uv]), Expr::call("cos", vec![sum_uv])),
+                        Expr::int(2),
+                    ),
+                    ("sin", "sin") => Expr::div(
+                        Expr::sub(Expr::call("cos", vec![dif_uv]), Expr::call("cos", vec![sum_uv])),
+                        Expr::int(2),
+                    ),
+                    _ => return Expr::Mul(fs),
+                };
+                let mut rest: Vec<Expr> = fs
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| *idx != i1 && *idx != i2)
+                    .map(|(_, x)| trig_reduce(x))
+                    .collect();
+                rest.push(simplify(&prod_sum));
+                return simplify(&expand(&Expr::Mul(rest)));
+            }
+            simplify(&Expr::Mul(fs.into_iter().map(|f| trig_reduce(&f)).collect()))
+        }
+        Expr::Add(ts) => simplify(&Expr::Add(ts.into_iter().map(|t| trig_reduce(&t)).collect())),
+        Expr::Call(n, args) => simplify(&Expr::Call(n, args.into_iter().map(|a| trig_reduce(&a)).collect())),
+        other => other,
+    }
+}
+
+/// Combine logarithmic sums (`a*ln(x) + b*ln(y) -> ln(x^a * y^b)`) and exponential products (`exp(a)*exp(b) -> exp(a+b)`).
+pub fn log_combine(expr: &Expr) -> Expr {
+    let e = simplify(expr);
+    match e {
+        Expr::Add(ts) => {
+            let mut log_factors = Vec::new();
+            let mut other_terms = Vec::new();
+            for t in ts {
+                let lt = log_combine(&t);
+                let (rc, fc, base) = split_numeric_coeff(&lt);
+                if fc.is_none()
+                    && let Expr::Call(ref n, ref args) = base
+                    && (n == "ln" || n == "log")
+                    && args.len() == 1
+                {
+                    let powered = if rc.is_one() {
+                        args[0].clone()
+                    } else {
+                        simplify(&Expr::pow(args[0].clone(), Expr::Rat(rc)))
+                    };
+                    log_factors.push(powered);
+                } else {
+                    other_terms.push(lt);
+                }
+            }
+            if log_factors.len() >= 2 {
+                let arg = simplify(&Expr::Mul(log_factors));
+                other_terms.push(Expr::call("ln", vec![arg]));
+            } else if let Some(single) = log_factors.pop() {
+                other_terms.push(Expr::call("ln", vec![single]));
+            }
+            simplify(&if other_terms.len() == 1 {
+                other_terms.pop().unwrap()
+            } else {
+                Expr::Add(other_terms)
+            })
+        }
+        Expr::Mul(fs) => {
+            let mut exp_args = Vec::new();
+            let mut other_fs = Vec::new();
+            for f in fs {
+                let lf = log_combine(&f);
+                if let Expr::Call(ref n, ref args) = lf
+                    && n == "exp"
+                    && args.len() == 1
+                {
+                    exp_args.push(args[0].clone());
+                } else {
+                    other_fs.push(lf);
+                }
+            }
+            if exp_args.len() >= 2 {
+                other_fs.push(Expr::call("exp", vec![simplify(&Expr::Add(exp_args))]));
+            } else if let Some(single) = exp_args.pop() {
+                other_fs.push(Expr::call("exp", vec![single]));
+            }
+            simplify(&if other_fs.len() == 1 {
+                other_fs.pop().unwrap()
+            } else {
+                Expr::Mul(other_fs)
+            })
+        }
+        Expr::Pow(b, ex) => simplify(&Expr::Pow(Box::new(log_combine(&b)), Box::new(log_combine(&ex)))),
+        Expr::Call(n, args) => simplify(&Expr::Call(n, args.into_iter().map(|a| log_combine(&a)).collect())),
+        other => other,
+    }
+}
+
+/// Expand powers and logarithms (`(a*b)^k -> a^k * b^k`, `(a^m)^n -> a^(m*n)`, `ln(a*b) -> ln(a)+ln(b)`, `ln(a^k) -> k*ln(a)`).
+pub fn power_expand(expr: &Expr) -> Expr {
+    let e = simplify(expr);
+    match e {
+        Expr::Call(ref n, ref args) if (n == "ln" || n == "log") && args.len() == 1 => {
+            let inner = power_expand(&args[0]);
+            match inner {
+                Expr::Mul(fs) => {
+                    simplify(&Expr::Add(fs.into_iter().map(|f| power_expand(&Expr::call("ln", vec![f]))).collect()))
+                }
+                Expr::Pow(b, ex) => simplify(&Expr::mul(power_expand(&ex), power_expand(&Expr::call("ln", vec![*b])))),
+                other => Expr::call("ln", vec![other]),
+            }
+        }
+        Expr::Pow(b, ex) => {
+            let pb = power_expand(&b);
+            let pe = power_expand(&ex);
+            match pb {
+                Expr::Mul(fs) => {
+                    simplify(&Expr::Mul(fs.into_iter().map(|f| power_expand(&Expr::pow(f, pe.clone()))).collect()))
+                }
+                Expr::Pow(ib, ie) => simplify(&Expr::pow(*ib, simplify(&Expr::mul(*ie, pe)))),
+                other => simplify(&Expr::pow(other, pe)),
+            }
+        }
+        Expr::Add(ts) => simplify(&Expr::Add(ts.into_iter().map(|t| power_expand(&t)).collect())),
+        Expr::Mul(fs) => simplify(&Expr::Mul(fs.into_iter().map(|f| power_expand(&f)).collect())),
+        Expr::Call(n, args) => simplify(&Expr::Call(n, args.into_iter().map(|a| power_expand(&a)).collect())),
+        other => other,
+    }
+}
+
+/// Multi-pass complexity-guided simplification (`FullSimplify`-style).
+pub fn full_simplify(expr: &Expr) -> Expr {
+    let mut best = simplify(expr);
+    let mut best_cost = ast_complexity(&best);
+
+    for _ in 0..4 {
+        let candidates = [
+            cancel(&best, None),
+            together(&best),
+            trig_simplify(&best),
+            log_combine(&best),
+            power_expand(&best),
+            factor(&best, None),
+            cancel(&expand(&best), None),
+        ];
+        let mut improved = false;
+        for cand in candidates {
+            let c = ast_complexity(&cand);
+            if c < best_cost {
+                best = cand;
+                best_cost = c;
+                improved = true;
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+    best
 }
