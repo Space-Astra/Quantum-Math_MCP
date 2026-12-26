@@ -40,10 +40,37 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
     writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).unwrap();
     stdin.flush().unwrap();
 
-    // 2. List tools -> verify all 27 tools registered (including formal_verify, lean_prove, and 5 expanded engines!)
+    // 2. List tools -> verify all 35 tools registered (including formal_verify, lean_prove, 5 expanded, and 8 cross-domain engines!)
     let tools = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }));
     let tool_arr = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tool_arr.len(), 27);
+    assert_eq!(tool_arr.len(), 35);
+
+    // 2e. Call financial_actuarial and bio_chem_math over MCP stdio!
+    let fin = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 26,
+        "method": "tools/call",
+        "params": {
+            "name": "financial_actuarial",
+            "arguments": { "operation": "option_pricing", "spot": 100.0, "strike": 100.0, "time": 1.0, "rate": 0.05, "volatility": 0.2 }
+        }
+    }));
+    assert_eq!(fin["result"]["isError"], false);
+    let fin_payload: Value = serde_json::from_str(fin["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(fin_payload["result"]["put_call_parity_error"].as_f64().unwrap().abs() < 1e-11);
+
+    let chem = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 27,
+        "method": "tools/call",
+        "params": {
+            "name": "bio_chem_math",
+            "arguments": { "operation": "stoichiometry_balance", "equation": "KMnO4 + HCl -> KCl + MnCl2 + H2O + Cl2" }
+        }
+    }));
+    assert_eq!(chem["result"]["isError"], false);
+    let chem_payload: Value = serde_json::from_str(chem["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(chem_payload["result"]["coefficients"], json!(["2", "16", "2", "2", "8", "5"]));
 
     // 2d. Call abstract_algebra and tensor_diffgeom over MCP stdio!
     let aa = send(&mut stdin, &mut reader, json!({
@@ -145,13 +172,13 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
 
     // 5. Resources & Prompts
     let res_list = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list" }));
-    assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 6);
+    assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 7);
 
     let res_read = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": { "uri": "qmath://guide/wolfram-syntax" } }));
     assert!(res_read["result"]["contents"][0]["text"].as_str().unwrap().contains("Integrate"));
 
     let p_list = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 7, "method": "prompts/list" }));
-    assert_eq!(p_list["result"]["prompts"].as_array().unwrap().len(), 6);
+    assert_eq!(p_list["result"]["prompts"].as_array().unwrap().len(), 7);
 
     // 6. Resource templates & dynamic named session resource
     let tpl_list = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 8, "method": "resources/templates/list" }));
@@ -188,7 +215,7 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
     assert_eq!(batch_arr.len(), 2);
     assert_eq!(batch_arr[0]["id"], 11);
     assert_eq!(batch_arr[1]["id"], 12);
-    assert_eq!(batch_arr[1]["result"]["tools"].as_array().unwrap().len(), 27);
+    assert_eq!(batch_arr[1]["result"]["tools"].as_array().unwrap().len(), 35);
 
     drop(stdin);
     let _ = child.wait();

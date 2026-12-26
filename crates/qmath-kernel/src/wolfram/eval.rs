@@ -17,7 +17,8 @@ use crate::cas::parser::parse_expr;
 use crate::cas::simplify::{Poly, apart, cancel, collect, expand, factor, simplify, together, trig_expand};
 use crate::cas::solve::{solve_equation, solve_inequality};
 use crate::engines::{
-    abstract_algebra, calculus_num, game_information, linalg, number_theory, precision,
+    abstract_algebra, bio_chem_math, calculus_num, crypto_lattice, financial_actuarial,
+    game_information, linalg, number_theory, operations_research, physics_engineering, precision,
     signal_control, stats,
 };
 use crate::response::{KernelResponse, Pod};
@@ -838,6 +839,93 @@ fn eval_wolfram_call(
                 summary: sum,
                 data: res.clone(),
                 pods: vec![Pod::new(head, res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+
+        // ---- Cross-Domain Shortcuts: Finance, Chemistry, Crypto/Lattice, OR, Physics ----
+        "BlackScholes" => {
+            let s = wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?;
+            let k = wexpr_to_cas(need(1)?, session)?.eval_f64(&HashMap::new())?;
+            let t = wexpr_to_cas(need(2)?, session)?.eval_f64(&HashMap::new())?;
+            let r = wexpr_to_cas(need(3)?, session)?.eval_f64(&HashMap::new())?;
+            let sigma = wexpr_to_cas(need(4)?, session)?.eval_f64(&HashMap::new())?;
+            let q = args
+                .get(5)
+                .map(|w| wexpr_to_cas(w, session).and_then(|e| e.eval_f64(&HashMap::new())))
+                .transpose()?
+                .unwrap_or(0.0);
+            let res = financial_actuarial::dispatch_financial(
+                "option_pricing",
+                &json!({ "spot": s, "strike": k, "time": t, "rate": r, "volatility": sigma, "dividend": q }),
+            )?;
+            let summary = format!(
+                "Call = {}, Put = {}",
+                res["call"].as_f64().map(format_f64_clean).unwrap_or_default(),
+                res["put"].as_f64().map(format_f64_clean).unwrap_or_default()
+            );
+            Ok(EvalResult::Structured {
+                summary,
+                data: res.clone(),
+                pods: vec![Pod::new("Black-Scholes-Merton Pricing", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "BalanceEquation" => {
+            let eq = match need(0)? {
+                WExpr::Str(s) => s.clone(),
+                other => to_pretty(&wexpr_to_cas(other, session)?),
+            };
+            let res = bio_chem_math::dispatch_bio_chem("stoichiometry_balance", &json!({ "equation": eq }))?;
+            Ok(EvalResult::Structured {
+                summary: res["balanced_equation"].as_str().unwrap_or("").to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("Balanced Chemical Equation", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "LLLReduce" => {
+            let basis = wexpr_to_json_matrix(need(0)?, session)?;
+            let delta = args
+                .get(1)
+                .map(|w| wexpr_to_cas(w, session).and_then(|e| e.eval_f64(&HashMap::new())))
+                .transpose()?
+                .unwrap_or(0.75);
+            let res = crypto_lattice::dispatch_crypto("lattice_lll", &json!({ "basis": basis, "delta": delta }))?;
+            Ok(EvalResult::Structured {
+                summary: res["reduced_basis"].to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("LLL Reduced Lattice Basis", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "HungarianAssignment" => {
+            let cost = wexpr_to_json_matrix(need(0)?, session)?;
+            let res = operations_research::dispatch_or("assignment_hungarian", &json!({ "cost_matrix": cost }))?;
+            Ok(EvalResult::Structured {
+                summary: res["total_cost"].to_string(),
+                data: res.clone(),
+                pods: vec![Pod::new("Hungarian Optimal Assignment", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "LorentzFactor" => {
+            let v = wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?;
+            let payload = if v.abs() < 1.0 {
+                json!({ "beta": v })
+            } else {
+                json!({ "velocity_mps": v })
+            };
+            let res = physics_engineering::dispatch_physics_eng("special_relativity", &payload)?;
+            Ok(EvalResult::Structured {
+                summary: res["gamma"].as_f64().map(format_f64_clean).unwrap_or_default(),
+                data: res.clone(),
+                pods: vec![Pod::new("Lorentz Factor & Special Relativity", res)],
                 latex: None,
                 wolfram: None,
             })

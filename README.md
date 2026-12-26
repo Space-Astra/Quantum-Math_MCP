@@ -15,11 +15,11 @@
   - 同时兼容 **Wolfram 语法**（`Integrate[Sin[x]^2, {x, 0, Pi}]`, `Solve[x^2 - 5x + 6 == 0, x]`, `N[Pi, 100]`, `Eigenvalues[{{1,2},{3,4}}]`, `FactorInteger[2026]`）、**LaTeX**（`\frac{x^2-1}{x-1}`）与**标准数学表达式**（支持隐式乘法 `2x^2 + 3sin(x)` 与 Unicode 符号）。
   - 自动生成 Wolfram|Alpha 风格的 **Pods**（精确结果、高精度小数近似、LaTeX、Wolfram 语法、因式分解、展开式、根、导数、不定积分、整数素因数/二进制/十六进制/欧拉函数、矩阵特征属性等）。
 - **Mathematica 风格有状态内核会话 (`session_manage`)**：支持多命名 Notebook 会话、`In[k]`/`Out[k]`/`%`/`%k` 引用、自定义符号变量（`a = 7`）、自定义函数（`f[x_] := x^2 + 1`）、符号假设与 Markdown Notebook 导出。
-- **27 个高内聚专业数学、形式化验证与 Lean 4 交互式证明工具** + **6 个 MCP Resources** + **6 个 MCP Prompts**，覆盖从基础代数、量子信息、抽象代数/有限域/纠错码、张量微分几何、博弈信息论、信号控制、PDE 混沌动力系统、SMT/Hoare/模型检测到 Lean 4 依赖类型核与交互策略证明的完整谱系。
+- **35 个高内聚专业数学、跨学科建模、形式化验证与 Lean 4 交互式证明工具** + **7 个 MCP Resources** + **7 个 MCP Prompts**，覆盖从基础代数、量子信息、抽象代数/有限域/纠错码、张量微分几何、博弈信息论、信号控制、PDE 混沌动力系统、金融精算、密码格论、随机过程、机器学习数学、运筹优化、计算几何、应用物理工程、生物化学/生物信息、SMT/Hoare/模型检测到 Lean 4 依赖类型核与交互策略证明的完整谱系。
 
 ---
 
-## 工具全览 (27 MCP Tools)
+## 工具全览 (35 MCP Tools)
 
 | # | 工具名 | 核心能力 |
 |---|---|---|
@@ -50,6 +50,14 @@
 | 25 | `game_information` | **信息论与博弈论**：香农/最大/归一化/最小/碰撞/Rényi 熵与困惑度、KL/JS 散度与交叉熵/TV/Hellinger/Bhattacharyya、联合分布互信息与 NMI/VI、Blahut-Arimoto 离散无记忆信道容量、最优前缀 Huffman 编码、零和博弈鞍点与 Simplex LP 极大极小混合策略、双矩阵博弈纯 Nash/IESDS/精确有理数混合策略支持枚举、合作博弈 Shapley 值与核（Core）检查 |
 | 26 | `signal_control` | **信号处理、数字滤波、控制理论与卡尔曼滤波**：线性/循环卷积与互相关、ACF 与 Levinson-Durbin PACF、加窗 FFT / Welch PSD 谱分析（峰值/质心/带宽）、窗函数 FIR 与二阶 Butterworth IIR 设计、`lfilter`/`filtfilt` 零相位滤波与频率响应、精确有理数 Routh-Hurwitz 判据、传递函数零极点/单位阶跃响应/Bode 图与稳定裕度、状态空间能控/能观秩、离散线性卡尔曼滤波 |
 | 27 | `pde_dynamical` | **偏微分方程与非线性动力系统/混沌**：1D 热传导方程（Crank-Nicolson + Thomas 追赶法）、1D 波动方程（蛙跳法 + CFL 稳定性检查）、2D Poisson/Laplace 方程（最优松弛因子 SOR）、自治动力系统不动点符号雅可比稳定性/相图分类与 RK4 最大李雅普诺夫指数、1D 离散映射轨道/精确李雅普诺夫指数/周期检测与分岔扫描 |
+| 28 | `financial_actuarial` | **量化金融与精算科学**：货币时间价值（NPV/IRR/MIRR/PI/贷款摊销）、债券定价（价格↔YTM、久期、凸性、DV01）、期权定价（Black-Scholes-Merton 全希腊字母、隐含波动率、欧/美式 CRR 二叉树）、投资组合与风险（Markowitz 最小方差/切点组合、高斯与历史 VaR/CVaR、Sortino、最大回撤）、精算生命表（Gompertz-Makeham、$e_x, A_x, \ddot{a}_x$ 与均衡净保费） |
+| 29 | `crypto_lattice` | **密码学、椭圆曲线与格密码数学**：$\mathbb{F}_p$ 上精确 `BigInt` 椭圆曲线（点检/加倍/标量乘/阶与 Hasse 界/ECDH）、LLL 格基约化（Gram-Schmidt + Lovász）与 Babai 最近平面 CVP、RSA 参数与 CRT/Wiener 攻击检测、Shamir $(t,n)$ 门限秘密共享、Legendre 符号与 Tonelli-Shanks 模平方根/原根 |
+| 30 | `stochastic_processes` | **随机过程、排队论与隐马尔可夫模型**：Euler-Maruyama / Milstein 随机微分方程模拟（GBM/OU/CIR/自定义）、精确排队论（M/M/1, M/M/c Erlang-C, M/M/c/K, M/M/c/c Erlang-B, M/G/1）、连续时间马尔可夫链 CTMC（$\pi Q=0$, $e^{Qt}$, 吸收时间）、精确赌徒破产问题与泊松过程、HMM 缩放前向-后向算法与对数 Viterbi 解码 |
+| 31 | `ml_math` | **机器学习与多元数据数学**：中心化/标准化 SVD PCA（方差贡献率、载荷、重构 MSE）、确定性 K-Means++ 聚类与精确 Silhouette 轮廓系数、对角协方差 GMM EM（log-sum-exp, AIC/BIC）、正则化回归（闭式 Ridge、坐标下降 LASSO、IRLS L2 Logistic 与 ROC-AUC）、成对距离/核矩阵（RBF/多项式/余弦）与经典 MDS 降维 |
+| 32 | `operations_research` | **运筹学、组合优化与供应链**：精确 $O(n^3)$ 匈牙利指派算法（极小/极大、支持矩形）、0/1 与完全背包 DP 回溯 + 分数背包贪心、TSP 求解（精确 Held-Karp $n\le 16$ 与最近邻+2-Opt）、CPM 关键路径与 PERT 工期概率、运输问题 LP / EOQ 经济订货批量 / 报童模型 |
+| 33 | `computational_geometry` | **计算几何、CAD 曲线与三维网格拓扑**：Bowyer-Watson Delaunay 三角剖分与对偶 Voronoi 图、最近/最远点对（直径）与最小包围圆、多边形耳切三角化（支持凹多边形）/ Sutherland-Hodgman 裁剪 / 凸多边形闵可夫斯基和、De Casteljau Bézier 曲线与 Cox-de Boor B 样条、三维三角网格 V/E/F、欧拉示性数 $\chi$、亏格、流形检查、表面积与有向体积 |
+| 34 | `physics_engineering` | **应用物理与工程力学/电磁/航空航天**：狭义相对论（洛伦兹 $\gamma$、快度、四矢量变换、多普勒与质能）、轨道力学（开普勒方程、Hohmann 转移 $\Delta v$、状态矢量→轨道根数）、电磁与光学（Snell/Brewster/Fresnel、ABCD 矩阵光学、RLC 谐振、传输线 VSWR）、热力学与流体（范德华 EOS、普朗克/维恩/斯特藩-玻尔兹曼黑体、Colebrook-White 管流、正激波）、结构力学（2D/3D 主应力/von Mises/Tresca 与 Euler-Bernoulli 梁弯曲） |
+| 35 | `bio_chem_math` | **生物、化学与生物信息数学**：精确有理数零空间化学方程式配平与 IUPAC 摩尔质量、化学动力学与平衡（Arrhenius、Michaelis-Menten 拟合、精确酸碱 pH/缓冲液、Nernst 方程）、流行病学仓室模型（RK4 SIR/SEIR/SIS、$R_0$ 与群体免疫阈值）、群体遗传学（Hardy-Weinberg $\chi^2$ 检验与 Leslie 人口矩阵）、生物序列比对（Needleman-Wunsch 全局 / Smith-Waterman 局部 DP、GC 含量与香农熵） |
 
 ---
 
@@ -69,14 +77,14 @@ QuantumMath-MCP/
 │   │   │   ├── wolfram/               # Wolfram Language 递归下降解析器与求值器
 │   │   │   ├── formal/                # 7 大纯 Rust 形式化验证引擎 (SMT LRA/LIA/BV, Sturm/SOS, 归纳法, Hoare WP, CTL, Proof Checker)
 │   │   │   ├── lean/                  # 纯 Rust Lean 4 依赖类型微内核、22 策略交互 REPL 与 .lean 导出器
-│   │   │   └── engines/               # 17 大纯 Rust 领域计算引擎
-│   │   └── tests/                     # 集成测试 (kernel, formal_verify, lean_prover, expanded_tools)
+│   │   │   └── engines/               # 25 大纯 Rust 领域计算引擎
+│   │   └── tests/                     # 集成测试 (kernel, formal_verify, lean_prover, expanded_tools, cross_domain)
 │   └── qmath-mcp/                     # 原生 Rust MCP Server 二进制 (quantummath-mcp)
 │       └── src/
 │           ├── main.rs                # stdio / --http / --eval / --list-tools
-│           ├── tools.rs               # 27 工具 JSON Schema 定义 (OnceLock 缓存)
-│           ├── resources.rs           # 6 个内置 MCP Resources (+ 动态会话模板)
-│           └── prompts.rs             # 6 个内置 MCP Prompts (OnceLock 缓存)
+│           ├── tools.rs               # 35 工具 JSON Schema 定义 (OnceLock 缓存)
+│           ├── resources.rs           # 7 个内置 MCP Resources (+ 动态会话模板)
+│           └── prompts.rs             # 7 个内置 MCP Prompts (OnceLock 缓存)
 └── examples/
     └── mcp_client_configs.json        # 客户端接入配置示例
 ```

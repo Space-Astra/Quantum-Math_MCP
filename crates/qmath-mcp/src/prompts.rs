@@ -51,6 +51,14 @@ pub fn list_prompts_json() -> &'static [Value] {
                 { "name": "problem", "description": "The physics, engineering, geometry, or dynamical systems task.", "required": true }
             ]
         }),
+        json!({
+            "name": "cross-disciplinary-modeling",
+            "description": "Model and solve problems across quantitative finance, cryptography/lattices, stochastic processes, ML math, operations research, computational geometry, applied physics/engineering, and biology/chemistry.",
+            "arguments": [
+                { "name": "domain", "description": "Target domain (e.g. finance, crypto, stochastic, ml, or, comp_geom, physics, bio_chem).", "required": true },
+                { "name": "problem", "description": "The concrete mathematical modeling problem to solve and verify.", "required": true }
+            ]
+        }),
         ]
     })
 }
@@ -143,6 +151,22 @@ pub fn get_prompt(name: &str, args: &Value) -> Result<Value, String> {
                         "type": "text",
                         "text": format!(
                             "Analyze and solve this physics/engineering/geometry problem using QuantumMath-MCP:\n\n{problem}\n\nGuidelines:\n1. Use `tensor_diffgeom` for metrics/Christoffel/Riemann/Ricci/Einstein tensors, Frenet curves, surface forms, or ND-tensor einsum.\n2. Use `signal_control` for convolution/ACF/PACF, Welch PSD, FIR/Butterworth filters, Routh-Hurwitz, Bode/state-space, or Kalman filtering.\n3. Use `pde_dynamical` for 1D heat/wave, 2D Poisson/Laplace, fixed-point stability, Lyapunov exponents, or bifurcation sweeps.\n4. Cross-check closed forms symbolically with `wolfram_eval` and report exact/numeric metrics clearly."
+                        )
+                    }
+                }]
+            }))
+        }
+        "cross-disciplinary-modeling" => {
+            let domain = args["domain"].as_str().unwrap_or("general");
+            let problem = args["problem"].as_str().unwrap_or("<problem>");
+            Ok(json!({
+                "description": "Cross-disciplinary mathematical modeling workflow",
+                "messages": [{
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": format!(
+                            "Model and solve this {domain} problem using QuantumMath-MCP's cross-domain pure-Rust tools:\n\n{problem}\n\nChoose the matching engine (`financial_actuarial`, `crypto_lattice`, `stochastic_processes`, `ml_math`, `operations_research`, `computational_geometry`, `physics_engineering`, or `bio_chem_math`), cross-check exact identities or units with `wolfram_eval` / `units_constants`, and clearly report exact vs numerical results and residuals."
                         )
                     }
                 }]

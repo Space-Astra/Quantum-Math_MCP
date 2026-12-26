@@ -36,9 +36,11 @@ use crate::cas::solve::{
     solve_linear_diophantine, solve_system,
 };
 use crate::engines::{
-    abstract_algebra, calculus_num, game_information, geometry, graphs, linalg, logic,
-    number_theory, optimization, pde_dynamical, plotting, precision, quantum, signal_control,
-    stats, tensor_diffgeom, units,
+    abstract_algebra, bio_chem_math, calculus_num, computational_geometry, crypto_lattice,
+    financial_actuarial, game_information, geometry, graphs, linalg, logic, ml_math,
+    number_theory, operations_research, optimization, pde_dynamical, physics_engineering,
+    plotting, precision, quantum, signal_control, stats, stochastic_processes, tensor_diffgeom,
+    units,
 };
 use crate::response::KernelResponse;
 use crate::safety::{MathError, MathResult};
@@ -72,7 +74,7 @@ impl QuantumMathKernel {
         Ok(self.sessions.with_session(session_name, |s| s.apply_env(&parsed)))
     }
 
-    /// Unified tool dispatcher: routes all 27 QuantumMath MCP tools to the Rust kernel!
+    /// Unified tool dispatcher: routes all 35 QuantumMath MCP tools to the Rust kernel!
     pub fn dispatch(&self, tool: &str, args: &Value) -> KernelResponse {
         let start = Instant::now();
         let res = match tool {
@@ -114,6 +116,14 @@ impl QuantumMathKernel {
             "game_information" => self.wrap_engine("game_information", args, start, game_information::dispatch_game_info),
             "signal_control" => self.wrap_engine("signal_control", args, start, signal_control::dispatch_signal_control),
             "pde_dynamical" => self.wrap_engine("pde_dynamical", args, start, pde_dynamical::dispatch_pde_dynamical),
+            "financial_actuarial" => self.wrap_engine("financial_actuarial", args, start, financial_actuarial::dispatch_financial),
+            "crypto_lattice" => self.wrap_engine("crypto_lattice", args, start, crypto_lattice::dispatch_crypto),
+            "stochastic_processes" => self.wrap_engine("stochastic_processes", args, start, stochastic_processes::dispatch_stochastic),
+            "ml_math" => self.wrap_engine("ml_math", args, start, ml_math::dispatch_ml_math),
+            "operations_research" => self.wrap_engine("operations_research", args, start, operations_research::dispatch_or),
+            "computational_geometry" => self.wrap_engine("computational_geometry", args, start, computational_geometry::dispatch_comp_geom),
+            "physics_engineering" => self.wrap_engine("physics_engineering", args, start, physics_engineering::dispatch_physics_eng),
+            "bio_chem_math" => self.wrap_engine("bio_chem_math", args, start, bio_chem_math::dispatch_bio_chem),
             other => Err(MathError::Unsupported(format!("Unknown tool '{other}'."))),
         };
 

@@ -1,8 +1,18 @@
-//! Complete MCP Tool Definitions (27 high-cohesion Wolfram-inspired tools) with JSON Schemas.
+//! Complete MCP Tool Definitions (35 high-cohesion Wolfram-inspired tools) with JSON Schemas.
 
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
+
+fn merge_props(chunks: &[Value]) -> Value {
+    let mut map = serde_json::Map::new();
+    for chunk in chunks {
+        if let Value::Object(m) = chunk {
+            map.extend(m.clone());
+        }
+    }
+    Value::Object(map)
+}
 
 pub fn list_tools_json() -> &'static [Value] {
     static TOOLS: OnceLock<Vec<Value>> = OnceLock::new();
@@ -772,6 +782,309 @@ pub fn list_tools_json() -> &'static [Value] {
                 }
             })
         },
+        json!({
+            "name": "financial_actuarial",
+            "description": "Quantitative Finance, Derivatives Pricing, Portfolio Risk & Actuarial Science: (1) `time_value_money`: NPV, IRR, MIRR, profitability index, loan/annuity payments, EAR & amortization; (2) `bond_pricing`: bond price <-> YTM solver, Macaulay/Modified duration, convexity & DV01; (3) `option_pricing`: Black-Scholes-Merton prices, full Greeks, implied volatility & CRR binomial (European/American); (4) `portfolio_risk`: Markowitz GMV & tangency portfolios, Gaussian & historical VaR/CVaR, Sortino & max drawdown; (5) `actuarial_life`: mortality/Gompertz-Makeham life tables, e_x, A_x, a_due_x & net level annual premium.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(&[
+                    json!({
+                        "operation": { "type": "string", "enum": ["time_value_money", "bond_pricing", "option_pricing", "portfolio_risk", "actuarial_life"] },
+                        "cash_flows": { "type": "array", "items": { "type": "number" } },
+                        "rate": { "type": "number" },
+                        "finance_rate": { "type": "number" },
+                        "reinvest_rate": { "type": "number" },
+                        "principal": { "type": "number" },
+                        "periods": { "type": "integer" },
+                        "payments_per_year": { "type": "integer" },
+                        "face": { "type": "number" },
+                        "coupon_rate": { "type": "number" },
+                        "maturity_years": { "type": "number" },
+                        "freq": { "type": "integer" },
+                        "ytm": { "type": "number" },
+                        "price": { "type": "number" }
+                    }),
+                    json!({
+                        "spot": { "type": "number" },
+                        "strike": { "type": "number" },
+                        "time": { "type": "number" },
+                        "dividend": { "type": "number" },
+                        "volatility": { "type": "number" },
+                        "market_price": { "type": "number" },
+                        "option_type": { "type": "string", "enum": ["call", "put", "both"] },
+                        "style": { "type": "string", "enum": ["european", "american"] },
+                        "steps": { "type": "integer" },
+                        "expected_returns": { "type": "array", "items": { "type": "number" } },
+                        "covariance": { "type": "array" },
+                        "weights": { "type": "array", "items": { "type": "number" } },
+                        "returns_series": { "type": "array", "items": { "type": "number" } },
+                        "risk_free_rate": { "type": "number" },
+                        "confidence": { "type": "number" },
+                        "age": { "type": "integer" },
+                        "max_age": { "type": "integer" },
+                        "term": { "type": "integer" },
+                        "interest_rate": { "type": "number" },
+                        "mortality_rates": { "type": "array", "items": { "type": "number" } },
+                        "a": { "type": "number" }, "b": { "type": "number" }, "c": { "type": "number" }
+                    })
+                ]),
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "crypto_lattice",
+            "description": "Cryptography, Elliptic Curves & Lattice Mathematics: (1) `elliptic_curve_fp`: exact BigInt E(F_p): y^2 = x^3 + ax + b point check, add/double, scalar multiplication, group order (Hasse check) & ECDH key exchange; (2) `lattice_lll`: LLL lattice basis reduction (Gram-Schmidt + Lovász) & Babai Nearest Plane CVP; (3) `rsa_math`: RSA key parameters (n, φ, λ, d, CRT), Wiener attack check & encrypt/decrypt roundtrip; (4) `shamir_secret`: Shamir (t, n) secret sharing split & Lagrange reconstruction over F_p; (5) `quadratic_residues`: Legendre symbol, Tonelli-Shanks modular square root & primitive root.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(&[
+                    json!({
+                        "operation": { "type": "string", "enum": ["elliptic_curve_fp", "lattice_lll", "rsa_math", "shamir_secret", "quadratic_residues"] },
+                        "sub_op": { "type": "string" },
+                        "p": { "type": ["integer", "string"] },
+                        "q": { "type": ["integer", "string"] },
+                        "a": { "type": ["integer", "string"] },
+                        "b": { "type": ["integer", "string"] },
+                        "P": { "description": "EC point [x, y] or \"O\"." },
+                        "Q": { "description": "EC point [x, y] or \"O\"." },
+                        "G": { "description": "EC generator point [x, y]." },
+                        "k": { "type": ["integer", "string"] },
+                        "priv_a": { "type": ["integer", "string"] },
+                        "priv_b": { "type": ["integer", "string"] }
+                    }),
+                    json!({
+                        "basis": { "type": "array" },
+                        "delta": { "type": "number" },
+                        "target": { "type": "array", "items": { "type": "number" } },
+                        "e": { "type": ["integer", "string"] },
+                        "message": { "type": ["integer", "string"] },
+                        "secret": { "type": ["integer", "string"] },
+                        "threshold": { "type": "integer" },
+                        "shares": { "type": ["integer", "array"], "description": "Number of shares (integer for split) or array of [x, y] pairs (for reconstruct)." },
+                        "coeffs": { "type": "array" },
+                        "seed": { "type": "integer" },
+                        "find_primitive_root": { "type": "boolean" }
+                    })
+                ]),
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "stochastic_processes",
+            "description": "Stochastic Processes, Queueing Theory, CTMC, Gambler's Ruin & HMMs: (1) `sde_simulate`: Euler-Maruyama / Milstein Monte Carlo for GBM, OU, CIR & custom SDEs; (2) `queueing_theory`: exact M/M/1, M/M/c (Erlang-C), M/M/c/K, M/M/c/c (Erlang-B) & M/G/1 (Pollaczek-Khinchine); (3) `ctmc_analyze`: continuous-time Markov chain stationary πQ=0, transient exp(Qt) & absorption times; (4) `random_walk_gambler`: exact Gambler's Ruin probabilities/expected duration & Poisson process metrics; (5) `hmm_inference`: scaled Forward-Backward log-likelihood/posteriors & log-space Viterbi decoding.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(&[
+                    json!({
+                        "operation": { "type": "string", "enum": ["sde_simulate", "queueing_theory", "ctmc_analyze", "random_walk_gambler", "hmm_inference"] },
+                        "model": { "type": "string", "description": "SDE: gbm/ou/cir/custom. Queueing: mm1/mmc/mmck/mmcc/mg1." },
+                        "sub_op": { "type": "string" },
+                        "x0": { "type": "number" },
+                        "t_final": { "type": "number" },
+                        "steps": { "type": "integer" },
+                        "paths": { "type": "integer" },
+                        "seed": { "type": "integer" },
+                        "scheme": { "type": "string", "enum": ["euler", "milstein"] },
+                        "mu": { "type": "number" },
+                        "sigma": { "type": "number" },
+                        "theta": { "type": "number" },
+                        "drift_expr": { "type": "string" },
+                        "diffusion_expr": { "type": "string" }
+                    }),
+                    json!({
+                        "lambda": { "type": "number" },
+                        "servers": { "type": "integer" },
+                        "capacity": { "type": "integer" },
+                        "service_var": { "type": "number" },
+                        "Q": { "type": "array" },
+                        "t": { "type": "number" },
+                        "time": { "type": "number" },
+                        "rate": { "type": "number" },
+                        "k": { "type": "integer" },
+                        "initial_dist": { "type": "array", "items": { "type": "number" } },
+                        "start_wealth": { "type": "integer" },
+                        "target_wealth": { "type": "integer" },
+                        "win_prob": { "type": "number" },
+                        "transition": { "type": "array" },
+                        "emission": { "type": "array" },
+                        "initial": { "type": "array", "items": { "type": "number" } },
+                        "observations": { "type": "array", "items": { "type": "integer" } }
+                    })
+                ]),
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "ml_math",
+            "description": "Machine Learning & Multivariate Data Mathematics: (1) `pca_svd`: centered/standardized SVD PCA, explained variance ratios, loadings, scores & reconstruction MSE; (2) `kmeans_cluster`: deterministic K-Means++ initialization + Lloyd iterations + exact mean Silhouette score; (3) `gmm_em`: diagonal-covariance multivariate GMM EM with log-sum-exp, AIC/BIC; (4) `regularized_regression`: closed-form Ridge, coordinate-descent LASSO & L2 Logistic Regression (IRLS + ROC-AUC); (5) `kernel_metrics`: pairwise Euclidean/Manhattan/Cosine/RBF/Polynomial matrices & Classical MDS embedding.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": { "type": "string", "enum": ["pca_svd", "kmeans_cluster", "gmm_em", "regularized_regression", "kernel_metrics"] },
+                    "data": { "type": "array", "description": "2D data matrix (n x d)." },
+                    "standardize": { "type": "boolean" },
+                    "n_components": { "type": "integer" },
+                    "k": { "type": "integer" },
+                    "seed": { "type": "integer" },
+                    "max_iters": { "type": "integer" },
+                    "reg_covar": { "type": "number" },
+                    "model": { "type": "string", "enum": ["ridge", "lasso", "logistic"] },
+                    "X": { "type": "array", "description": "Feature matrix (n x d)." },
+                    "y": { "type": "array", "items": { "type": "number" } },
+                    "lambda": { "type": "number" },
+                    "fit_intercept": { "type": "boolean" },
+                    "metric": { "type": "string", "enum": ["euclidean", "manhattan", "cosine", "rbf", "polynomial", "mds"] },
+                    "gamma": { "type": "number" },
+                    "degree": { "type": "integer" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "operations_research",
+            "description": "Operations Research, Combinatorial Optimization & Supply Chain: (1) `assignment_hungarian`: exact O(n^3) Kuhn-Munkres Hungarian algorithm (min/max, rectangular OK); (2) `knapsack_dp`: exact 0/1 & unbounded integer DP with backtracking + fractional greedy knapsack; (3) `tsp_solve`: exact Held-Karp bitmask DP (n <= 16) and Nearest-Neighbor + 2-Opt (n <= 120); (4) `scheduling_cpm`: Critical Path Method (ES/EF/LS/LF/slack) + PERT variance & deadline probability; (5) `transportation_eoq`: transportation LP, Economic Order Quantity (EOQ) & Newsvendor model.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(&[
+                    json!({
+                        "operation": { "type": "string", "enum": ["assignment_hungarian", "knapsack_dp", "tsp_solve", "scheduling_cpm", "transportation_eoq"] },
+                        "sub_op": { "type": "string" },
+                        "cost_matrix": { "type": "array" },
+                        "matrix": { "type": "array" },
+                        "maximize": { "type": "boolean" },
+                        "kind": { "type": "string", "enum": ["01", "unbounded", "fractional"] },
+                        "weights": { "type": "array", "items": { "type": "number" } },
+                        "values": { "type": "array", "items": { "type": "number" } },
+                        "capacity": { "type": "number" },
+                        "distance_matrix": { "type": "array" },
+                        "tasks": { "type": "array", "description": "Array of {id, duration, predecessors, optimistic?, most_likely?, pessimistic?}." },
+                        "deadline": { "type": "number" }
+                    }),
+                    json!({
+                        "costs": { "type": "array" },
+                        "supply": { "type": "array", "items": { "type": "number" } },
+                        "demand": { "type": "array", "items": { "type": "number" } },
+                        "annual_demand": { "type": "number" },
+                        "order_cost": { "type": "number" },
+                        "holding_cost": { "type": "number" },
+                        "lead_time_days": { "type": "number" },
+                        "daily_std": { "type": "number" },
+                        "service_level": { "type": "number" },
+                        "demand_mean": { "type": "number" },
+                        "demand_std": { "type": "number" },
+                        "underage_cost": { "type": "number" },
+                        "overage_cost": { "type": "number" }
+                    })
+                ]),
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "computational_geometry",
+            "description": "Computational Geometry, CAD Curves & 3D Mesh Topology: (1) `delaunay_voronoi`: Bowyer-Watson Delaunay triangulation & dual Voronoi diagram edges; (2) `closest_farthest_pair`: closest pair, farthest pair (diameter), bounding box & exact 2D minimum enclosing circle; (3) `polygon_ops`: ear-clipping triangulation (concave OK), Sutherland-Hodgman polygon clipping & convex Minkowski sum; (4) `bezier_bspline`: De Casteljau Bézier curves (eval/derivative/arc length) & Cox-de Boor B-splines; (5) `mesh_topology`: 3D triangle mesh V/E/F, Euler characteristic χ, genus, closed manifold check, surface area & signed volume.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": { "type": "string", "enum": ["delaunay_voronoi", "closest_farthest_pair", "polygon_ops", "bezier_bspline", "mesh_topology"] },
+                    "sub_op": { "type": "string" },
+                    "points": { "type": "array" },
+                    "polygon": { "type": "array" },
+                    "subject": { "type": "array" },
+                    "clip": { "type": "array" },
+                    "polygon_a": { "type": "array" },
+                    "polygon_b": { "type": "array" },
+                    "control_points": { "type": "array" },
+                    "degree": { "type": "integer" },
+                    "knots": { "type": "array", "items": { "type": "number" } },
+                    "t": { "type": "number" },
+                    "n_samples": { "type": "integer" },
+                    "vertices": { "type": "array" },
+                    "faces": { "type": "array" }
+                },
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "physics_engineering",
+            "description": "Applied Physics & Mechanical/Electrical/Aerospace Engineering: (1) `special_relativity`: Lorentz γ, rapidity, time dilation, length contraction, 4-vector boost, Doppler & relativistic energy/momentum; (2) `orbital_mechanics`: Kepler equation (elliptic/hyperbolic), Hohmann transfer Δv & state-vector -> orbital elements; (3) `em_optics`: Snell/Brewster/Fresnel reflection, ABCD ray optics, RLC resonance & transmission line VSWR; (4) `thermo_fluids`: Van der Waals cubic EOS, Planck/Wien/Stefan-Boltzmann blackbody, Colebrook-White pipe flow & compressible normal shock; (5) `structural_mechanics`: 2D/3D stress tensor principal stresses/von Mises/Tresca & Euler-Bernoulli beam bending.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(&[
+                    json!({
+                        "operation": { "type": "string", "enum": ["special_relativity", "orbital_mechanics", "em_optics", "thermo_fluids", "structural_mechanics"] },
+                        "sub_op": { "type": "string" },
+                        "beta": { "type": "number" },
+                        "beta_2": { "type": "number" },
+                        "velocity_mps": { "type": "number" },
+                        "proper_time": { "type": "number" },
+                        "proper_length": { "type": "number" },
+                        "rest_mass_kg": { "type": "number" },
+                        "freq_source": { "type": "number" },
+                        "four_vector": { "type": "array", "items": { "type": "number" } },
+                        "mean_anomaly": { "type": "number" },
+                        "eccentricity": { "type": "number" },
+                        "r1": { "type": "number" },
+                        "r2": { "type": "number" },
+                        "mu": { "type": "number" },
+                        "elements": { "type": "array" },
+                        "ray": { "type": "array", "items": { "type": "number" } }
+                    }),
+                    json!({
+                        "n1": { "type": "number" }, "n2": { "type": "number" },
+                        "angle_deg": { "type": "number" },
+                        "R": { "type": "number" }, "L": { "type": "number" }, "C": { "type": "number" },
+                        "freq_hz": { "type": "number" },
+                        "z0": { "type": "number" }, "zl_re": { "type": "number" }, "zl_im": { "type": "number" },
+                        "electrical_length_rad": { "type": "number" },
+                        "T": { "type": "number" }, "a": { "type": "number" }, "b": { "type": "number" },
+                        "v": { "type": "number" }, "wavelength_m": { "type": "number" },
+                        "velocity": { "type": "number" }, "diameter": { "type": "number" },
+                        "length": { "type": "number" }, "density": { "type": "number" },
+                        "viscosity": { "type": "number" }, "roughness": { "type": "number" },
+                        "M": { "type": "number" }, "gamma": { "type": "number" },
+                        "stress": { "type": "array" }, "support": { "type": "string", "enum": ["cantilever", "simply_supported"] },
+                        "P": { "type": "number" }, "point_load": { "type": "number" },
+                        "udl": { "type": "number" }, "E": { "type": "number" }, "I": { "type": "number" },
+                        "load_pos": { "type": "number" }
+                    })
+                ]),
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "bio_chem_math",
+            "description": "Biology, Chemistry & Bioinformatics Mathematics: (1) `stoichiometry_balance`: exact BigRational nullspace chemical equation balancing & IUPAC molar masses; (2) `chemical_kinetics_eq`: Arrhenius, Michaelis-Menten (+ Nelder-Mead fit), exact acid-base pH/Henderson-Hasselbalch buffer & Nernst equation; (3) `epidemiology_sir`: RK4 SIR/SEIR/SIS compartmental ODE simulator, R_0 & herd immunity threshold; (4) `population_genetics`: Hardy-Weinberg χ² test & Leslie age-structured population matrix; (5) `sequence_alignment`: Needleman-Wunsch global / Smith-Waterman local DP alignment, GC content & entropy.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(&[
+                    json!({
+                        "operation": { "type": "string", "enum": ["stoichiometry_balance", "chemical_kinetics_eq", "epidemiology_sir", "population_genetics", "sequence_alignment"] },
+                        "sub_op": { "type": "string" },
+                        "equation": { "type": "string", "description": "e.g. \"KMnO4 + HCl -> KCl + MnCl2 + H2O + Cl2\"" },
+                        "A": { "type": "number" }, "Ea": { "type": "number" },
+                        "T": { "type": "number" }, "T1": { "type": "number" }, "T2": { "type": "number" },
+                        "k1": { "type": "number" }, "k2": { "type": "number" },
+                        "Vmax": { "type": "number" }, "Km": { "type": "number" },
+                        "S": { "type": "number" }, "substrate": { "type": "array", "items": { "type": "number" } },
+                        "v": { "type": "array", "items": { "type": "number" } },
+                        "Ka": { "type": "number" }, "pka": { "type": "number" }, "conc": { "type": "number" },
+                        "acid_conc": { "type": "number" }, "base_conc": { "type": "number" },
+                        "E0": { "type": "number" }, "n_electrons": { "type": "number" }, "Q": { "type": "number" }
+                    }),
+                    json!({
+                        "model": { "type": "string", "enum": ["sir", "seir", "sis"] },
+                        "s0": { "type": "number" }, "i0": { "type": "number" }, "r0": { "type": "number" },
+                        "beta": { "type": "number" }, "gamma": { "type": "number" }, "sigma": { "type": "number" },
+                        "t_final": { "type": "number" }, "steps": { "type": "integer" },
+                        "counts": { "type": "array", "items": { "type": "number" } },
+                        "leslie": { "type": "array" }, "n0": { "type": "array", "items": { "type": "number" } },
+                        "seq_a": { "type": "string" }, "seq_b": { "type": "string" },
+                        "mode": { "type": "string", "enum": ["global", "local"] },
+                        "match_score": { "type": "integer" }, "mismatch_penalty": { "type": "integer" }, "gap_penalty": { "type": "integer" }
+                    })
+                ]),
+                "required": ["operation"]
+            }
+        }),
         ]
     })
 }

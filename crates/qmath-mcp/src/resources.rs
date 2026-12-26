@@ -46,6 +46,12 @@ pub fn list_resources_json() -> &'static [Value] {
                 "description": "Quick reference for the 5 expanded engines: abstract_algebra, tensor_diffgeom, game_information, signal_control, and pde_dynamical.",
                 "mimeType": "text/markdown"
             }),
+            json!({
+                "uri": "qmath://guide/cross-domain-math",
+                "name": "QuantumMath Cross-Domain Math Tools Guide (Finance, Crypto, Stochastic, ML, OR, CompGeom, Physics, Bio/Chem)",
+                "description": "Quick reference for the 8 cross-domain engines: financial_actuarial, crypto_lattice, stochastic_processes, ml_math, operations_research, computational_geometry, physics_engineering, and bio_chem_math.",
+                "mimeType": "text/markdown"
+            }),
         ]
     })
 }
@@ -128,6 +134,13 @@ pub fn read_resource(kernel: &QuantumMathKernel, uri: &str) -> Result<Value, Str
                 "text": ADVANCED_MATH_GUIDE_MD
             }]
         })),
+        "qmath://guide/cross-domain-math" => Ok(json!({
+            "contents": [{
+                "uri": uri,
+                "mimeType": "text/markdown",
+                "text": CROSS_DOMAIN_GUIDE_MD
+            }]
+        })),
         other => Err(format!("Unknown resource URI '{other}'.")),
     }
 }
@@ -142,7 +155,7 @@ const WOLFRAM_GUIDE_MD: &str = r#"# QuantumMath-MCP (Pure-Rust Kernel) Quick Ref
 - **Precision**: `N[Pi, 100]`, `N[Sqrt[2], 80]`, `ContinuedFraction[Pi, 12]`, `RootApproximant[1.618033988749895]`
 - **Linear Algebra**: `Det[{{1,2},{3,4}}]`, `Inverse[{{1,2},{3,4}}]`, `RowReduce[{{1,2,3},{4,5,6}}]`, `Eigenvalues[{{2,1},{1,2}}]`, `CharacteristicPolynomial[{{1,2},{3,4}}, lambda]`, `MatrixExp[{{0,1},{-1,0}}]`
 - **Number Theory**: `PrimeQ[997]`, `FactorInteger[2026]`, `Divisors[360]`, `EulerPhi[100]`, `GCD[48, 18]`, `PowerMod[2, 1000, 1000000007]`, `Fibonacci[100]`, `PartitionsP[50]`
-- **Expanded Built-ins**: `Entropy[{p1, p2, ...}]`, `Convolve[{...}, {...}]`, `RouthHurwitz[{a_n, ..., a_0}]`, `PermutationOrder[{...}]`, `PermutationCycles[{...}]`
+- **Expanded Built-ins**: `Entropy[{p1, p2, ...}]`, `Convolve[{...}, {...}]`, `RouthHurwitz[{a_n, ..., a_0}]`, `PermutationOrder[{...}]`, `PermutationCycles[{...}]`, `BlackScholes[s, k, t, r, sigma]`, `BalanceEquation["..."]`, `LLLReduce[{{...}}]`, `HungarianAssignment[{{...}}]`, `LorentzFactor[v]`
 - **Session State**: `a = 5`, `f[x_] := x^3 - 1`, `f[a]`, `%` (last output), `%2` (second output), `expr /. x -> 3`
 - **LaTeX Input**: `\frac{x^2 - 1}{x - 1}`, `\sqrt{x^2 + 1}`, `\sin^2(x) + \cos^2(x)`
 "#;
@@ -193,4 +206,16 @@ const ADVANCED_MATH_GUIDE_MD: &str = r#"# QuantumMath Expanded Math Tools Guide
 5. **`pde_dynamical`**:
    - PDEs: `heat_1d` (Crank-Nicolson), `wave_1d` (leapfrog + CFL check), `poisson_2d` (optimal-ω SOR).
    - Chaos & Nonlinear Dynamics: `dynamical_system` (Jacobian stability & RK4 maximal Lyapunov exponent), `discrete_map` (orbit, exact Lyapunov, period detection & bifurcation sweep).
+"#;
+
+const CROSS_DOMAIN_GUIDE_MD: &str = r#"# QuantumMath Cross-Domain Math Tools Guide
+
+1. **`financial_actuarial`**: `time_value_money` (NPV/IRR/MIRR/loan), `bond_pricing` (price↔YTM/duration/convexity/DV01), `option_pricing` (BSM/Greeks/IV/CRR American), `portfolio_risk` (Markowitz/VaR/CVaR/Sortino/MDD), `actuarial_life` (mortality/Gompertz-Makeham/A_x/ä_x).
+2. **`crypto_lattice`**: `elliptic_curve_fp` (add/mul/order/ECDH), `lattice_lll` (LLL + Babai CVP), `rsa_math` (keys/CRT/Wiener), `shamir_secret` ((t,n) split/reconstruct), `quadratic_residues` (Legendre/Tonelli-Shanks/primitive root).
+3. **`stochastic_processes`**: `sde_simulate` (GBM/OU/CIR/custom), `queueing_theory` (M/M/1, M/M/c, M/M/c/K, Erlang-B, M/G/1), `ctmc_analyze` (πQ=0, exp(Qt), absorption), `random_walk_gambler`, `hmm_inference` (Forward-Backward & Viterbi).
+4. **`ml_math`**: `pca_svd`, `kmeans_cluster` (K-Means++ & Silhouette), `gmm_em` (AIC/BIC), `regularized_regression` (Ridge/LASSO/Logistic IRLS + AUC), `kernel_metrics` (distances/RBF/poly/MDS).
+5. **`operations_research`**: `assignment_hungarian`, `knapsack_dp` (0/1, unbounded, fractional), `tsp_solve` (Held-Karp / 2-Opt), `scheduling_cpm` (CPM/PERT), `transportation_eoq` (LP/EOQ/Newsvendor).
+6. **`computational_geometry`**: `delaunay_voronoi`, `closest_farthest_pair` (+ min enclosing circle), `polygon_ops` (ear-clip/Sutherland-Hodgman/Minkowski), `bezier_bspline`, `mesh_topology` (Euler χ/genus/area/volume).
+7. **`physics_engineering`**: `special_relativity`, `orbital_mechanics` (Kepler/Hohmann/elements), `em_optics` (Snell/Fresnel/ABCD/RLC/VSWR), `thermo_fluids` (VdW/Planck/Colebrook/shock), `structural_mechanics` (stress tensor/Euler-Bernoulli beam).
+8. **`bio_chem_math`**: `stoichiometry_balance` (exact BigRational nullspace + molar masses), `chemical_kinetics_eq` (Arrhenius/Michaelis-Menten/pH/Nernst), `epidemiology_sir` (SIR/SEIR/SIS), `population_genetics` (Hardy-Weinberg/Leslie), `sequence_alignment` (NW/SW).
 "#;
