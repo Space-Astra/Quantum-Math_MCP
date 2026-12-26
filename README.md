@@ -43,7 +43,7 @@
 | 18 | `units_constants` | 7 维 SI 量纲分析引擎、100+ 复合单位与 SI 前缀换算（如 `km/h`, `kg*m^2/s^2`, `degC`, `eV`, `AU`, `ly`, `MiB`）、CODATA 2022 物理与天文常数库 |
 | 19 | `math_plot` | 纯 Rust 零外部字体依赖 SVG + 抗锯齿 PNG 绘图器（直接返回 MCP `ImageContent` + 本地文件）：2D 多函数曲线、参数曲线、极坐标、隐函数等值线、二维向量场、**复变函数域着色 (`complex_domain`)**、3D 曲面投影、直方图、**3D 量子布洛赫球 (`bloch_sphere`)** |
 | 20 | `formula_convert` | Standard Math / LaTeX / Wolfram Language / 可执行代码（Rust, Python/NumPy, C, Julia, MATLAB, JS）互转、AST 结构检查与推导验证 |
-| 21 | `formal_verify` | **纯 Rust 形式化验证引擎（含证明证书与精确反例）**：精确 `BigRational` SMT（`QF_LRA`/`QF_LIA` + Farkas 冲突见证）、定宽位向量 `QF_BV`（位运算恒等式与整数溢出反例检测）、Sturm 定理与精确有理 LDLᵀ 平方和（SOS）不等式证明、数学归纳法证明（求和/递推/整除）、Hoare 逻辑与最弱前置条件（WP）程序验证（循环不变式 + 终止变体）、有限状态机 CTL 时序逻辑模型检测（`AG`/`AF`/`EG`/`EF`/`AX`/`EX`/`AU`/`EU` + 最短反例轨迹）、独立 LCF 风格自然演绎与等式证明检查器 |
+| 21 | `formal_verify` | **纯 Rust 形式化验证引擎（含证明证书与精确反例）**：精确 `BigRational` SMT（`QF_LRA`/`QF_LIA` + Farkas 冲突见证）、**1–64 位定宽位向量 `QF_BV`（DAG 哈希位爆破 + CDCL SAT 求解器 + 协作式超时 `timeout_ms` 与冲突上限）**、Sturm 定理与精确有理 LDLᵀ 平方和（SOS）不等式证明、数学归纳法证明（求和/递推/整除）、Hoare 逻辑与最弱前置条件（WP）程序验证（循环不变式 + 终止变体）、有限状态机 CTL 时序逻辑模型检测（`AG`/`AF`/`EG`/`EF`/`AX`/`EX`/`AU`/`EU` + 最短反例轨迹）、独立 LCF 风格自然演绎与等式证明检查器 |
 | 22 | `lean_prove` | **纯 Rust 内置 Lean 4 依赖类型理论内核 & 交互式策略证明助手**：微内核 CIC 类型检查（`Prop`/`Type`、`imax`、WHNF βδιζη 归约、证明无关性、Curry-Howard 证明项核验）、Lean 4 语法解析（`def`/`axiom`/`theorem`/`lemma`/`example`/`#check`/`#eval`/`#print`）、状态化交互证明 REPL（`start_proof`/`apply_tactic`/`undo_tactic`/`proof_state` Infoview，支持 **22 个 Lean 4 / Mathlib 策略**：`intro`/`exact`/`apply`/`assumption`/`rfl`/`constructor`/`left`/`right`/`cases`/`induction`/`have`/`use`/`rw`/`simp`/`ring`/`linarith`/`omega`/`nlinarith`/`positivity`/`tauto`/`decide`/`bv_decide`/`contradiction`/`exfalso`/`symm`/`trans`/`sorry`）、标准 `.lean` 代码导出与可选本地 `lean --stdin` 桥接 |
 | 23 | `abstract_algebra` | **抽象代数、有限域与编码理论**：对称群 $S_n$ 置换（轮换分解、奇偶/符号、阶、幂、合成、子群生成）、有限群 Cayley 表结构验证（$Z_n, D_n, S_3, V_4, Q_8$ 与自定义群的阶、阿贝尔/循环/生成元/中心 $Z(G)$）、$\mathbb{F}_p[x]$ 多项式与 Rabin 不可约性判定、扩域 $\mathbb{F}_{p^n}$ 算术与本原元、$\mathbb{F}_p$ 精确矩阵代数、$[n,k,d]_p$ 线性纠错码（校验矩阵 $H$、精确最小距离、伴随式与最近码字译码） |
 | 24 | `tensor_diffgeom` | **张量微积分与微分几何**：符号度量几何（逆度量 $g^{\mu\nu}$、$\det g$、Christoffel 符号、Riemann/Ricci 张量与标量、Einstein 张量、数值 Kretschmann 标量 $K$）、曲线 Frenet-Serret 标架（$\mathbf{T},\mathbf{N},\mathbf{B}$、曲率 $\kappa$、挠率 $\tau$、弧长）、曲面第一/第二基本形式（$E,F,G,L,M,N$、高斯曲率 $K$、平均曲率 $H$、主曲率）、ND 张量 `einsum` / 外积 / 缩并 / 对称与反对称化 |
@@ -81,7 +81,7 @@ QuantumMath-MCP/
 │   │   └── tests/                     # 集成测试 (kernel, formal_verify, lean_prover, expanded_tools, cross_domain)
 │   └── qmath-mcp/                     # 原生 Rust MCP Server 二进制 (quantummath-mcp)
 │       └── src/
-│           ├── main.rs                # stdio / --http / --eval / --list-tools
+│           ├── main.rs                # stdio (4-worker 并发) / --http / --eval / --list-tools
 │           ├── tools.rs               # 35 工具 JSON Schema 定义 (OnceLock 缓存)
 │           ├── resources.rs           # 7 个内置 MCP Resources (+ 动态会话模板)
 │           └── prompts.rs             # 7 个内置 MCP Prompts (OnceLock 缓存)

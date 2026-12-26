@@ -163,7 +163,7 @@ const WOLFRAM_GUIDE_MD: &str = r#"# QuantumMath-MCP (Pure-Rust Kernel) Quick Ref
 const FORMAL_VERIFY_GUIDE_MD: &str = r#"# QuantumMath Formal Verification Guide (`formal_verify`)
 
 1. **Exact Linear SMT (`smt_solve`, `smt_prove`)**: Uses Exact `BigRational` Dutertre-de Moura Simplex + Branch & Bound (`int_vars`) with infinitesimal strict bounds and Farkas conflict witnesses.
-2. **Bit-Vector SMT (`smt_bv`)**: Bit-blasts fixed-width bit-vectors (`bit_width: 4..16`) into DPLL SAT to prove bitwise identities or find exact wrap-around overflow counterexamples.
+2. **Bit-Vector SMT (`smt_bv`)**: Hash-consed DAG bit-blasting (`bit_width: 1..=64`) into a Pure-Rust CDCL SAT solver (2-watched literals, 1-UIP, VSIDS, Luby restarts) with cooperative timeout (`timeout_ms`, default 5000 ms) and conflict budget (`max_conflicts`, returning `UNKNOWN` on timeout) to prove bitwise identities or find exact wrap-around overflow counterexamples.
 3. **Real Algebraic / Polynomial Inequalities (`prove_inequality`)**: Exact Sturm's Theorem on univariate polynomials over $\mathbb{Q}[x]$ and Exact Rational LDLᵀ Sum-of-Squares certificates on multivariate quadratics.
 4. **Mathematical Induction (`prove_induction`)**: Proves `summation` closed forms, `recurrence` solutions, and `divisibility` theorems over $\mathbb{N}$.
 5. **Hoare Logic & Weakest Precondition Program Verifier (`verify_hoare`)**: Verifies `{P} C {Q}` with loop invariants & termination variants by discharging all VCs through the Exact SMT solver.
