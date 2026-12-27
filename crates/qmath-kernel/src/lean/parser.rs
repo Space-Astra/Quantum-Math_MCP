@@ -27,9 +27,21 @@ pub enum Decl {
         goal: Term,
         proof: TheoremProof,
     },
+    Inductive {
+        name: String,
+        params: Vec<(String, Term)>,
+        ctors: Vec<(String, Term)>,
+    },
+    Structure {
+        name: String,
+        params: Vec<(String, Term)>,
+        fields: Vec<(String, Term)>,
+    },
     Check(Term),
     Eval(Term),
+    Reduce(Term),
     Print(String),
+    PrintAxioms(String),
 }
 
 #[derive(Debug, Clone)]
@@ -43,14 +55,14 @@ enum LTok {
     Ident(String),
     Nat(u64),
     // Keywords
-    Prop, Type, Forall, Exists, Fun, Let, In, By,
-    Theorem, Lemma, Example, Def, Axiom,
-    HashCheck, HashEval, HashPrint,
+    Prop, Type, Forall, Exists, Fun, Let, In, By, If, Then, Else,
+    Theorem, Lemma, Example, Def, Abbrev, Axiom, Inductive, Structure, Where,
+    HashCheck, HashEval, HashPrint, HashReduce,
     // Punctuation & Operators
     Colon, Assign, FatArrow, Arrow, Iff,
     And, Or, Not, Eq, Ne, Lt, Le, Gt, Ge,
-    Plus, Minus, Star, Slash, Caret,
-    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semicolon,
+    Plus, Minus, Star, Slash, Percent, Caret,
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket, LAngle, RAngle, Comma, Semicolon,
     Eof,
 }
 
@@ -76,6 +88,7 @@ fn tokenize_lean(input: &str) -> MathResult<Vec<LTok>> {
                 "check" => toks.push(LTok::HashCheck),
                 "eval" => toks.push(LTok::HashEval),
                 "print" => toks.push(LTok::HashPrint),
+                "reduce" => toks.push(LTok::HashReduce),
                 _ => return Err(MathError::Parse(format!("Unknown Lean command '#{cmd}'."))),
             }
             continue;
@@ -105,6 +118,8 @@ fn tokenize_lean(input: &str) -> MathResult<Vec<LTok>> {
             'ℕ' => { toks.push(LTok::Ident("Nat".into())); i += 1; continue; }
             'ℤ' => { toks.push(LTok::Ident("Int".into())); i += 1; continue; }
             'ℝ' => { toks.push(LTok::Ident("Real".into())); i += 1; continue; }
+            '⟨' => { toks.push(LTok::LAngle); i += 1; continue; }
+            '⟩' => { toks.push(LTok::RAngle); i += 1; continue; }
             _ => {}
         }
         if ch.is_alphabetic() || ch == '_' {
@@ -123,11 +138,18 @@ fn tokenize_lean(input: &str) -> MathResult<Vec<LTok>> {
                 "let" => toks.push(LTok::Let),
                 "in" => toks.push(LTok::In),
                 "by" => toks.push(LTok::By),
+                "if" => toks.push(LTok::If),
+                "then" => toks.push(LTok::Then),
+                "else" => toks.push(LTok::Else),
                 "theorem" => toks.push(LTok::Theorem),
                 "lemma" => toks.push(LTok::Lemma),
                 "example" => toks.push(LTok::Example),
                 "def" => toks.push(LTok::Def),
+                "abbrev" => toks.push(LTok::Abbrev),
                 "axiom" => toks.push(LTok::Axiom),
+                "inductive" => toks.push(LTok::Inductive),
+                "structure" => toks.push(LTok::Structure),
+                "where" => toks.push(LTok::Where),
                 _ => toks.push(LTok::Ident(w)),
             }
             continue;
@@ -157,6 +179,7 @@ fn tokenize_lean(input: &str) -> MathResult<Vec<LTok>> {
             ('-', _, _) => { toks.push(LTok::Minus); i += 1; }
             ('*', _, _) => { toks.push(LTok::Star); i += 1; }
             ('/', _, _) => { toks.push(LTok::Slash); i += 1; }
+            ('%', _, _) => { toks.push(LTok::Percent); i += 1; }
             ('^', _, _) => { toks.push(LTok::Caret); i += 1; }
             ('(', _, _) => { toks.push(LTok::LParen); i += 1; }
             (')', _, _) => { toks.push(LTok::RParen); i += 1; }
@@ -203,10 +226,20 @@ const KNOWN_GLOBAL_CONSTS: &[&str] = &[
     "Or", "Or.inl", "Or.inr", "Or.elim",
     "Not", "Iff", "Iff.intro", "Iff.mp", "Iff.mpr",
     "Exists", "Exists.intro", "Exists.elim",
-    "Eq", "Eq.refl", "Eq.symm", "Eq.trans", "Eq.subst", "congrArg", "rfl",
-    "Nat", "Nat.zero", "Nat.succ", "Nat.rec", "Nat.add", "Nat.mul", "Nat.sub", "Nat.pow", "Nat.le", "Nat.lt",
-    "Int", "Real", "Bool", "Bool.true", "Bool.false",
+    "Eq", "Eq.refl", "Eq.symm", "Eq.trans", "Eq.subst", "congrArg", "funext", "propext", "rfl",
+    "Nat", "Nat.zero", "Nat.succ", "Nat.rec", "Nat.add", "Nat.mul", "Nat.sub", "Nat.pow",
+    "Nat.div", "Nat.mod", "Nat.gcd", "Nat.beq", "Nat.ble", "Nat.le", "Nat.lt",
+    "Int", "Real", "Bool", "Bool.true", "Bool.false", "Bool.not", "Bool.and", "Bool.or", "ite",
+    "Prod", "Prod.mk", "Prod.fst", "Prod.snd",
+    "Sum", "Sum.inl", "Sum.inr", "Sum.elim",
+    "Option", "Option.none", "Option.some",
+    "List", "List.nil", "List.cons", "List.length", "List.append",
     "Add", "Sub", "Mul", "Div", "Pow", "Neg", "LT", "LE", "GT", "GE", "Ne",
+    "Classical.em", "Nat.add_zero", "Nat.zero_add", "Nat.add_comm", "Nat.add_assoc",
+    "Nat.mul_comm", "Nat.mul_one", "Nat.one_mul", "Nat.mul_zero", "Nat.mul_add", "Nat.add_mul",
+    "Nat.le_refl", "Nat.le_trans", "Nat.zero_le", "Nat.add_right_cancel",
+    "Int.add_comm", "Int.add_assoc", "Int.mul_comm", "Real.add_comm", "Real.mul_comm",
+    "sq_nonneg", "le_refl", "lt_irrefl", "not_not", "and_comm", "or_comm", "imp_self",
 ];
 
 struct LParser {
@@ -241,8 +274,23 @@ impl LParser {
             LTok::Exists => self.parse_exists(),
             LTok::Fun => self.parse_fun(),
             LTok::Let => self.parse_let(),
+            LTok::If => self.parse_if(),
             _ => self.parse_iff(),
         }
+    }
+
+    fn parse_if(&mut self) -> MathResult<Term> {
+        self.next(); // consume if
+        let cond = self.parse_term()?;
+        if !matches!(self.next(), LTok::Then) {
+            return Err(MathError::Parse("Expected 'then' in if-then-else expression.".into()));
+        }
+        let then_br = self.parse_term()?;
+        if !matches!(self.next(), LTok::Else) {
+            return Err(MathError::Parse("Expected 'else' in if-then-else expression.".into()));
+        }
+        let else_br = self.parse_term()?;
+        Ok(Term::app3(Term::cnst("ite"), cond, then_br, else_br))
     }
 
     fn parse_binders(&mut self, stop_on: &[LTok]) -> MathResult<Vec<(String, Term)>> {
@@ -455,6 +503,7 @@ impl LParser {
             match self.peek() {
                 LTok::Star => { self.next(); lhs = Term::app2(Term::cnst("Mul"), lhs, self.parse_unary()?); }
                 LTok::Slash => { self.next(); lhs = Term::app2(Term::cnst("Div"), lhs, self.parse_unary()?); }
+                LTok::Percent => { self.next(); lhs = Term::app2(Term::cnst("Nat.mod"), lhs, self.parse_unary()?); }
                 _ => break,
             }
         }
@@ -483,7 +532,7 @@ impl LParser {
     fn can_start_atom(&self) -> bool {
         matches!(
             self.peek(),
-            LTok::Ident(_) | LTok::Nat(_) | LTok::Prop | LTok::Type | LTok::LParen
+            LTok::Ident(_) | LTok::Nat(_) | LTok::Prop | LTok::Type | LTok::LParen | LTok::LAngle
         )
     }
 
@@ -522,6 +571,27 @@ impl LParser {
                 }
                 Ok(e)
             }
+            LTok::LAngle => {
+                let mut items = Vec::new();
+                if !matches!(self.peek(), LTok::RAngle) {
+                    items.push(self.parse_term()?);
+                    while matches!(self.peek(), LTok::Comma) {
+                        self.next();
+                        items.push(self.parse_term()?);
+                    }
+                }
+                if !matches!(self.next(), LTok::RAngle) {
+                    return Err(MathError::Parse("Unclosed '⟨' in anonymous constructor.".into()));
+                }
+                if items.is_empty() {
+                    return Ok(Term::cnst("True.intro"));
+                }
+                let mut acc = items.pop().unwrap();
+                while let Some(prev) = items.pop() {
+                    acc = Term::app2(Term::cnst("Prod.mk"), prev, acc);
+                }
+                Ok(acc)
+            }
             other => Err(MathError::Parse(format!("Unexpected Lean token {other:?} while parsing atom."))),
         }
     }
@@ -559,6 +629,20 @@ pub fn parse_lean_script(script: &str, existing_globals: &[String]) -> MathResul
             {
                 globals.push(name.clone());
             }
+            Decl::Inductive { name, ctors, .. } => {
+                globals.push(name.clone());
+                globals.push(format!("{name}.rec"));
+                for (c, _) in ctors {
+                    globals.push(format!("{name}.{c}"));
+                }
+            }
+            Decl::Structure { name, fields, .. } => {
+                globals.push(name.clone());
+                globals.push(format!("{name}.mk"));
+                for (f, _) in fields {
+                    globals.push(format!("{name}.{f}"));
+                }
+            }
             _ => {}
         }
         decls.push(decl);
@@ -567,11 +651,17 @@ pub fn parse_lean_script(script: &str, existing_globals: &[String]) -> MathResul
 }
 
 fn split_declarations(s: &str) -> Vec<String> {
-    let starters = ["theorem ", "lemma ", "example ", "def ", "axiom ", "#check ", "#eval ", "#print "];
+    let starters = [
+        "theorem ", "lemma ", "example ", "def ", "abbrev ", "axiom ",
+        "inductive ", "structure ", "#check ", "#eval ", "#reduce ", "#print ",
+    ];
     let mut blocks = Vec::new();
     let mut cur = String::new();
     for line in s.lines() {
         let t = line.trim_start();
+        if t.starts_with("namespace ") || t == "end" || t.starts_with("end ") {
+            continue;
+        }
         let starts_new = starters.iter().any(|st| t.starts_with(st));
         if starts_new && !cur.trim().is_empty() {
             blocks.push(cur);
@@ -594,8 +684,22 @@ fn parse_single_decl(block: &str, globals: &[String]) -> MathResult<Decl> {
     if let Some(rest) = trimmed.strip_prefix("#eval ") {
         return Ok(Decl::Eval(parse_lean_term(rest, &[], globals)?));
     }
+    if let Some(rest) = trimmed.strip_prefix("#reduce ") {
+        return Ok(Decl::Reduce(parse_lean_term(rest, &[], globals)?));
+    }
     if let Some(rest) = trimmed.strip_prefix("#print ") {
-        return Ok(Decl::Print(rest.trim().to_string()));
+        let r = rest.trim();
+        if let Some(ax_name) = r.strip_prefix("axioms ").map(str::trim) {
+            return Ok(Decl::PrintAxioms(ax_name.to_string()));
+        }
+        return Ok(Decl::Print(r.to_string()));
+    }
+
+    if trimmed.starts_with("inductive ") {
+        return parse_inductive_decl(trimmed, globals);
+    }
+    if trimmed.starts_with("structure ") {
+        return parse_structure_decl(trimmed, globals);
     }
 
     // Split `header := proof_or_body` (if present; axioms have no `:=`)
@@ -611,11 +715,11 @@ fn parse_single_decl(block: &str, globals: &[String]) -> MathResult<Decl> {
 
     let name = match kw {
         LTok::Example => "_example".to_string(),
-        LTok::Theorem | LTok::Lemma | LTok::Def | LTok::Axiom => match hp.next() {
+        LTok::Theorem | LTok::Lemma | LTok::Def | LTok::Abbrev | LTok::Axiom => match hp.next() {
             LTok::Ident(n) => n,
             other => return Err(MathError::Parse(format!("Expected declaration name, got {other:?}."))),
         },
-        other => return Err(MathError::Parse(format!("Expected theorem/lemma/example/def/axiom/#check/#eval, got {other:?}."))),
+        other => return Err(MathError::Parse(format!("Expected theorem/lemma/example/def/abbrev/axiom/inductive/structure/#check/#eval/#reduce, got {other:?}."))),
     };
 
     let params = hp.parse_binders(&[LTok::Colon])?;
@@ -627,7 +731,7 @@ fn parse_single_decl(block: &str, globals: &[String]) -> MathResult<Decl> {
 
     match kw {
         LTok::Axiom => Ok(Decl::Axiom { name, params, ty: goal_ty }),
-        LTok::Def => {
+        LTok::Def | LTok::Abbrev => {
             let body_str = body_opt.ok_or_else(|| MathError::Parse(format!("def '{name}' requires ':= body'.")))?;
             let body = parse_lean_term(body_str, &param_names, globals)?;
             Ok(Decl::Def { name, params, ret_ty: goal_ty, body })
@@ -670,4 +774,77 @@ pub fn split_tactics(raw: &str) -> Vec<String> {
         out.push(t.to_string());
     }
     out
+}
+
+fn parse_inductive_decl(block: &str, globals: &[String]) -> MathResult<Decl> {
+    let (header, body) = block
+        .split_once("where")
+        .ok_or_else(|| MathError::Parse("inductive declaration requires 'where' clause.".into()))?;
+    let rest = header.trim().strip_prefix("inductive ").unwrap_or("").trim();
+    let h_toks = tokenize_lean(rest)?;
+    let mut hp = LParser::new(h_toks, globals.to_vec());
+    let name = match hp.next() {
+        LTok::Ident(n) => n,
+        other => return Err(MathError::Parse(format!("Expected inductive type name, got {other:?}."))),
+    };
+    let params = hp.parse_binders(&[LTok::Colon, LTok::Eof])?;
+    let mut local_globals = globals.to_vec();
+    local_globals.push(name.clone());
+    let param_names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+
+    let mut ctors = Vec::new();
+    for raw_line in body.lines() {
+        let t = raw_line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let item = t.strip_prefix('|').map(str::trim).unwrap_or(t);
+        if item.is_empty() {
+            continue;
+        }
+        if let Some((cname, cty_s)) = item.split_once(':') {
+            let ty = parse_lean_term(cty_s.trim(), &param_names, &local_globals)?;
+            ctors.push((cname.trim().to_string(), ty));
+        } else {
+            // Nullary constructor e.g. `| red` -> type is `Name` (applied to params)
+            let mut ret = Term::cnst(&name);
+            for (p, _) in &params {
+                ret = Term::app(ret, Term::var(p));
+            }
+            ctors.push((item.to_string(), ret));
+        }
+    }
+    Ok(Decl::Inductive { name, params, ctors })
+}
+
+fn parse_structure_decl(block: &str, globals: &[String]) -> MathResult<Decl> {
+    let (header, body) = block
+        .split_once("where")
+        .ok_or_else(|| MathError::Parse("structure declaration requires 'where' clause.".into()))?;
+    let rest = header.trim().strip_prefix("structure ").unwrap_or("").trim();
+    let h_toks = tokenize_lean(rest)?;
+    let mut hp = LParser::new(h_toks, globals.to_vec());
+    let name = match hp.next() {
+        LTok::Ident(n) => n,
+        other => return Err(MathError::Parse(format!("Expected structure name, got {other:?}."))),
+    };
+    let params = hp.parse_binders(&[LTok::Colon, LTok::Eof])?;
+    let param_names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+
+    let mut fields = Vec::new();
+    for part in body.split(['\n', ';']) {
+        let t = part.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let (fname, fty_s) = t
+            .split_once(':')
+            .ok_or_else(|| MathError::Parse(format!("structure '{name}' field '{t}' missing ': Type'.")))?;
+        let ty = parse_lean_term(fty_s.trim(), &param_names, globals)?;
+        fields.push((fname.trim().to_string(), ty));
+    }
+    if fields.is_empty() {
+        return Err(MathError::Parse(format!("structure '{name}' must declare at least one field.")));
+    }
+    Ok(Decl::Structure { name, params, fields })
 }

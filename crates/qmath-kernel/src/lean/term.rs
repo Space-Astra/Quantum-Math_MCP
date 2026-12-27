@@ -185,12 +185,24 @@ impl Term {
     }
 
     pub fn has_free_var(&self, name: &str) -> bool {
-        self.free_vars().contains(name)
+        match self {
+            Term::Sort(_) | Term::Const(_) | Term::NatLit(_) => false,
+            Term::Var(v) => v == name,
+            Term::App(f, a) => f.has_free_var(name) || a.has_free_var(name),
+            Term::Lam { param, ty, body } | Term::Pi { param, ty, body } => {
+                ty.has_free_var(name) || (param != name && body.has_free_var(name))
+            }
+            Term::Let { name: lname, ty, val, body } => {
+                ty.has_free_var(name)
+                    || val.has_free_var(name)
+                    || (lname != name && body.has_free_var(name))
+            }
+        }
     }
 
     /// Capture-avoiding substitution `self[target := repl]`.
     pub fn subst(&self, target: &str, repl: &Term) -> Term {
-        if target == "_" {
+        if target == "_" || !self.has_free_var(target) {
             return self.clone();
         }
         let repl_fv = repl.free_vars();
@@ -335,6 +347,7 @@ impl Term {
                 ("Nat.add" | "Int.add" | "Real.add" | "Add", 2) => return Some(format!("({} + {})", args[0].to_arith_string()?, args[1].to_arith_string()?)),
                 ("Nat.sub" | "Int.sub" | "Real.sub" | "Sub", 2) => return Some(format!("({} - {})", args[0].to_arith_string()?, args[1].to_arith_string()?)),
                 ("Nat.mul" | "Int.mul" | "Real.mul" | "Mul", 2) => return Some(format!("({} * {})", args[0].to_arith_string()?, args[1].to_arith_string()?)),
+                ("Nat.mod", 2) => return Some(format!("mod({}, {})", args[0].to_arith_string()?, args[1].to_arith_string()?)),
                 ("Div" | "Real.div", 2) => return Some(format!("({} / {})", args[0].to_arith_string()?, args[1].to_arith_string()?)),
                 ("Pow" | "Nat.pow" | "Real.pow", 2) => return Some(format!("({} ^ {})", args[0].to_arith_string()?, args[1].to_arith_string()?)),
                 ("Neg" | "Int.neg" | "Real.neg", 1) => return Some(format!("(-({}))", args[0].to_arith_string()?)),
@@ -437,7 +450,14 @@ fn pretty_prec(t: &Term, parent_prec: u8) -> String {
             ("Add" | "Nat.add" | "Int.add" | "Real.add", 2) => return wrap_p(format!("{} + {}", pretty_prec(args[0], 65), pretty_prec(args[1], 66)), 65, parent_prec),
             ("Sub" | "Nat.sub" | "Int.sub" | "Real.sub", 2) => return wrap_p(format!("{} - {}", pretty_prec(args[0], 65), pretty_prec(args[1], 66)), 65, parent_prec),
             ("Mul" | "Nat.mul" | "Int.mul" | "Real.mul", 2) => return wrap_p(format!("{} * {}", pretty_prec(args[0], 70), pretty_prec(args[1], 71)), 70, parent_prec),
+            ("Nat.mod", 2) => return wrap_p(format!("{} % {}", pretty_prec(args[0], 70), pretty_prec(args[1], 71)), 70, parent_prec),
             ("Div" | "Real.div", 2) => return wrap_p(format!("{} / {}", pretty_prec(args[0], 70), pretty_prec(args[1], 71)), 70, parent_prec),
+            ("Prod.mk", 2) => return format!("⟨{}, {}⟩", args[0].pretty(), args[1].pretty()),
+            ("Prod.mk", 4) => return format!("⟨{}, {}⟩", args[2].pretty(), args[3].pretty()),
+            ("List.nil", 0) => return "[]".into(),
+            ("List.cons", 2) => return wrap_p(format!("{} :: {}", pretty_prec(args[0], 68), pretty_prec(args[1], 67)), 67, parent_prec),
+            ("ite", 3) => return wrap_p(format!("if {} then {} else {}", args[0].pretty(), args[1].pretty(), args[2].pretty()), 10, parent_prec),
+            ("ite", 4) => return wrap_p(format!("if {} then {} else {}", args[1].pretty(), args[2].pretty(), args[3].pretty()), 10, parent_prec),
             ("Pow" | "Nat.pow" | "Real.pow", 2) => return wrap_p(format!("{}^{}", pretty_prec(args[0], 81), pretty_prec(args[1], 80)), 80, parent_prec),
             ("Neg" | "Int.neg" | "Real.neg", 1) => return wrap_p(format!("-{}", pretty_prec(args[0], 75)), 75, parent_prec),
             ("Exists", 2) => {

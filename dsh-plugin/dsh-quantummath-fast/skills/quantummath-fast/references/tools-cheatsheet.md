@@ -1,4 +1,4 @@
-# QuantumMath-MCP 35 工具极简入参速查表
+# QuantumMath-MCP 36 工具极简入参速查表
 
 > 供 `qm_call(tool, operation, args)` 与 `qm_batch` 按需查阅。
 
@@ -31,12 +31,21 @@
 - **`formal_verify`**：
   - `smt_solve` / `smt_prove`：`{ constraints / assumptions, theorem?, int_vars? }`
   - `smt_bv`：`{ bit_width: 1..=64, theorem, prove?: true, timeout_ms?: 5000, max_conflicts?: 250000 }`（支持 `+ - * & | ^ ~ << >> >>> rotl rotr == != < <= > >= s< s<= s> s>= 0x 0b`）
+  - `smt_euf`：`{ assumptions / constraints, theorem?, formula?, prove?: true }`（`QF_EUF` 一致闭包，输出合并轨迹与有限模型反例）
   - `prove_inequality`：`{ inequality, lower?, upper? }`
   - `prove_induction`：`{ kind: "summation"|"recurrence"|"divisibility", ... }`
   - `verify_hoare`：`{ precondition, statements, postcondition, int_vars? }`
   - `model_check`：`{ states, initial_states, transitions, labels, property }`
-  - `check_proof`：`{ proof_kind: "propositional"|"equational", steps, goal? }`
-- **`lean_prove`**：`check_script | start_proof | apply_tactic | undo_tactic | proof_state | export_lean4`
+  - `check_proof`：`{ proof_kind: "propositional"|"equational"|"calc"|"inequality", steps / chain, assumptions?, goal? }`
+- **`math_verify`**（第 36 工具，专职数学验证）：
+  - `verify_equivalence`：`{ lhs, rhs, domain?: "real"|"positive"|"integer", variables? }`（精确符号证明 + 数值反例证伪）
+  - `verify_integral`：`{ integrand, antiderivative, variable? }` 或定积分 `{ integrand, variable?, lower, upper, claimed_value }`
+  - `verify_ode`：`{ ode, solution, variable?, function?, initial_conditions?: [{x,y,yp?}] }`
+  - `verify_eigen`：`{ matrix, eigenvalue, eigenvector }`
+  - `verify_calc_chain`：`{ chain / steps, assumptions? }` | `smt_euf` | `lean_auto_prove`
+- **`lean_prove`**（37 策略 + 内建 `inductive`/`structure`/`Prod`/`Sum`/`Option`/`List`/`ite`/`%`/`⟨a,b⟩`/`#reduce`/`#print axioms`）：
+  - `check_script | start_proof | apply_tactic | undo_tactic | proof_state | export_lean4 | check_term | eval_term | auto_prove | search_lemmas | verify_axioms | batch_check | list_theorems | reset_env | run_external_lean`
+  - 新增策略：`norm_num`, `field_simp`, `push_neg`, `by_contra`, `obtain`/`rcases`, `congr`, `cc`, `split_ifs`, `specialize`, `revert`, `clear`, `ring_nf`, `calc`, `exact?`/`apply?`, `aesop`/`auto`
 
 ## D. 高等数学、量子、物理与工程（原扩展 5 工具）
 - **`quantum_math`**：`apply_circuit | state_info | entanglement | density_matrix | partial_trace | commutator | expectation | evolve | fidelity | spin | clebsch_gordan | hydrogen`

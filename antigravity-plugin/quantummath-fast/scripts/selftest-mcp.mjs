@@ -8,7 +8,7 @@
  * 4. `qm_batch` 3-step stateful pipeline (`cache_hits === 0`, result "50")
  * 5. `qm_call` 64-bit `x*(y+z)==x*y+x*z` `timeout_ms: 50` -> UNKNOWN / reason="timeout"
  * 6. `qm_call` 32-bit `(x&y)+(x|y)==x+y` `max_conflicts: 1` -> UNKNOWN / reason="conflict_limit"
- * 7. `qm_status` with `bench: true` (respawns === 0, toolCount === 35)
+ * 7. `qm_status` with `bench: true` (respawns === 0, toolCount === 36)
  * 8. Graceful exit on `stdin.end()` within 2s (no orphan child)
  */
 
@@ -171,11 +171,33 @@ async function main() {
     assert.equal(cl.result.valid, null)
     console.log(`OK   qm_call smt_bv max_conflicts=1 -> status=${cl.result.status}, reason=${cl.result.reason}`)
 
+    // 6b. qm_call math_verify (36th tool) & lean_prove.auto_prove
+    const mv = (
+      await callTool('qm_call', {
+        tool: 'math_verify',
+        operation: 'verify_ode',
+        args: { ode: "y'' + y == 0", solution: 'cos(x)', initial_conditions: [{ x: 0, y: 1, yp: 0 }] },
+      })
+    ).data
+    assert.equal(mv.ok, true, JSON.stringify(mv))
+    assert.equal(mv.result.status, 'PROVED')
+
+    const ap = (
+      await callTool('qm_call', {
+        tool: 'lean_prove',
+        operation: 'auto_prove',
+        args: { goal: '∀ (P Q : Prop), P ∧ Q → Q ∧ P' },
+      })
+    ).data
+    assert.equal(ap.ok, true, JSON.stringify(ap))
+    assert.equal(ap.result.status, 'QED')
+    console.log(`OK   qm_call math_verify.verify_ode=${mv.result.status}, lean_prove.auto_prove=${ap.result.status}`)
+
     // 7. qm_status with live bench
     const st = (await callTool('qm_status', { bench: true })).data
     assert.equal(st.ok, true)
     assert.equal(st.stats.respawns, 0, `unexpected respawns: ${st.stats.respawns}`)
-    assert.equal(st.stats.toolCount, 35, `expected 35 tools, got ${st.stats.toolCount}`)
+    assert.equal(st.stats.toolCount, 36, `expected 36 tools, got ${st.stats.toolCount}`)
     console.log(
       `OK   qm_status (alive=${st.stats.alive}, respawns=${st.stats.respawns}, tools=${st.stats.toolCount}, p50=${st.stats.p50WallMs} ms, avgEngine=${st.stats.avgEngineMs} ms, cacheHitRate=${st.stats.cacheHitRate}%)`,
     )

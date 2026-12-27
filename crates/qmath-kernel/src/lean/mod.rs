@@ -3,8 +3,9 @@
 //! Combines:
 //! - Tiny Trusted Dependent Type Theory Kernel (`kernel.rs`: CIC, `Prop`/`Type`, WHNF βδιζη, proof irrelevance)
 //! - Authentic Lean 4 Parser (`parser.rs`: Unicode/ASCII terms, `def`, `axiom`, `theorem`/`lemma`/`example`, `#check`, `#eval`, `by ...`)
-//! - 22 Interactive Lean 4 / Mathlib Tactics (`tactics.rs`) with Undo/Tree-Search support
+//! - 37 Interactive Lean 4 / Mathlib Tactics (`tactics.rs`) with `aesop` automated search & Undo support
 //! - Stateful Named Proof Sessions (Pantograph / LeanDojo-style interactive REPL for AI agents!)
+//! - Built-in `inductive`, `structure` (with ι-reduction projections), `Prod`/`Sum`/`Option`/`List`, `#reduce`, `#print axioms`
 //! - Clean Lean 4 `.lean` Script Exporter & Optional Official `lean --stdin` Bridge (`export.rs`)
 
 pub mod export;
@@ -55,6 +56,10 @@ impl LeanProverManager {
             "export_lean4" => self.op_export_lean4(params),
             "check_term" | "infer_type" => self.op_check_term(params),
             "eval_term" => self.op_eval_term(params),
+            "auto_prove" => self.op_auto_prove(params),
+            "search_lemmas" => self.op_search_lemmas(params),
+            "verify_axioms" | "print_axioms" => self.op_verify_axioms(params),
+            "batch_check" => self.op_batch_check(params),
             "list_theorems" | "inspect_env" => self.op_list_env(),
             "reset_env" => {
                 *self.env.write() = LeanEnv::with_prelude();
@@ -69,7 +74,7 @@ impl LeanProverManager {
                 run_external_lean4(code)
             }
             _ => Err(MathError::Unsupported(format!(
-                "Unknown lean_prove operation '{op}'. Supported: check_script, start_proof, apply_tactic, undo_tactic, proof_state, export_lean4, check_term, eval_term, list_theorems, reset_env, run_external_lean."
+                "Unknown lean_prove operation '{op}'. Supported: check_script, start_proof, apply_tactic, undo_tactic, proof_state, export_lean4, check_term, eval_term, auto_prove, search_lemmas, verify_axioms, batch_check, list_theorems, reset_env, run_external_lean."
             ))),
         }
     }
@@ -106,6 +111,12 @@ impl LeanProverManager {
                     results.push(json!({ "kind": "def", "name": name, "type": full_ty.pretty(), "status": "TYPE_CHECKED" }));
                 }
                 Decl::Theorem { name, params: binders, goal, proof } => {
+                    let mut elab_binders = Vec::with_capacity(binders.len());
+                    for (bn, bty) in &binders {
+                        let ebty = env.elaborate_term(&elab_binders, bty);
+                        elab_binders.push((bn.clone(), ebty));
+                    }
+                    let binders = elab_binders;
                     let elab_goal = env.elaborate_term(&binders, &goal);
                     let full_ty = wrap_pi(&binders, elab_goal.clone());
                     match proof {
@@ -184,6 +195,71 @@ impl LeanProverManager {
                     let norm = env.normalize(&elab);
                     let ty = env.infer_type(&[], &elab).ok().map(|x| x.pretty());
                     results.push(json!({ "kind": "#eval", "term": elab.pretty(), "value": norm.pretty(), "type": ty }));
+                }
+                Decl::Inductive { name, params: binders, ctors } => {
+                    let type_ty = wrap_pi(&binders, Term::type0());
+                    env.add_axiom(&name, type_ty.clone());
+                    let mut ctor_names = Vec::new();
+                    for (cname, cty) in ctors {
+                        let full_cname = format!("{name}.{cname}");
+                        let full_cty = wrap_pi(&binders, env.elaborate_term(&binders, &cty));
+                        env.add_axiom(&full_cname, full_cty);
+                        ctor_names.push(full_cname);
+                    }
+                    let rec_name = format!("{name}.rec");
+                    env.add_axiom(&rec_name, Term::pi("P", Term::arrow(Term::cnst(&name), Term::prop()), Term::pi("x", Term::cnst(&name), Term::app(Term::var("P"), Term::var("x")))));
+                    results.push(json!({
+                        "kind": "inductive",
+                        "name": name,
+                        "type": type_ty.pretty(),
+                        "constructors": ctor_names,
+                        "status": "ACCEPTED",
+                    }));
+                }
+                Decl::Structure { name, params: binders, fields } => {
+                    let type_ty = wrap_pi(&binders, Term::type0());
+                    env.add_axiom(&name, type_ty.clone());
+                    let mut ret = Term::cnst(&name);
+                    for (p, _) in &binders {
+                        ret = Term::app(ret, Term::var(p));
+                    }
+                    let mut mk_ty = ret.clone();
+                    for (fname, fty) in fields.iter().rev() {
+                        mk_ty = Term::pi(fname, env.elaborate_term(&binders, fty), mk_ty);
+                    }
+                    let full_mk_ty = wrap_pi(&binders, mk_ty);
+                    let mk_name = format!("{name}.mk");
+                    env.add_axiom(&mk_name, full_mk_ty);
+                    let mut proj_names = Vec::new();
+                    for (idx, (fname, fty)) in fields.iter().enumerate() {
+                        let pname = format!("{name}.{fname}");
+                        let pty = wrap_pi(&binders, Term::arrow(ret.clone(), env.elaborate_term(&binders, fty)));
+                        env.add_axiom(&pname, pty);
+                        env.projections.insert(pname.clone(), (mk_name.clone(), idx));
+                        proj_names.push(pname);
+                    }
+                    results.push(json!({
+                        "kind": "structure",
+                        "name": name,
+                        "constructor": mk_name,
+                        "projections": proj_names,
+                        "status": "ACCEPTED",
+                    }));
+                }
+                Decl::Reduce(t) => {
+                    let elab = env.elaborate_term(&[], &t);
+                    let norm = env.normalize(&elab);
+                    let ty = env.infer_type(&[], &elab).ok().map(|x| x.pretty());
+                    results.push(json!({ "kind": "#reduce", "term": elab.pretty(), "value": norm.pretty(), "type": ty }));
+                }
+                Decl::PrintAxioms(name) => {
+                    if env.decls.contains_key(&name) {
+                        let report = axiom_report(&env, &name);
+                        results.push(json!({ "kind": "#print axioms", "name": name, "axioms_report": report }));
+                    } else {
+                        all_verified = false;
+                        results.push(json!({ "kind": "#print axioms", "name": name, "error": "Not found in environment" }));
+                    }
                 }
                 Decl::Print(name) => {
                     if let Some(entry) = env.decls.get(&name) {
@@ -318,6 +394,180 @@ impl LeanProverManager {
             .collect();
         Ok(json!({ "count": entries.len(), "declarations": entries }))
     }
+
+    fn op_auto_prove(&self, params: &Value) -> MathResult<Value> {
+        let goal_s = params["goal"]
+            .as_str()
+            .ok_or_else(|| MathError::Parse("Provide 'goal' proposition for auto_prove.".into()))?;
+        let name = params["name"].as_str().unwrap_or("auto_theorem").to_string();
+        let max_depth = params["max_depth"].as_u64().unwrap_or(4).clamp(1, 6) as usize;
+        let env = self.env.read();
+        let mut binders = Vec::new();
+        if let Some(h_arr) = params["hypotheses"].as_array() {
+            for h in h_arr {
+                let hn = h["name"].as_str().ok_or_else(|| MathError::Parse("Hypothesis needs 'name'.".into()))?;
+                let ht = h["type"].as_str().ok_or_else(|| MathError::Parse("Hypothesis needs 'type'.".into()))?;
+                let locals: Vec<String> = binders.iter().map(|(n, _): &(String, Term)| n.clone()).collect();
+                let ty = env.elaborate_term(&binders, &parse_lean_term(ht, &locals, &env.global_names())?);
+                binders.push((hn.to_string(), ty));
+            }
+        }
+        let locals: Vec<String> = binders.iter().map(|(n, _)| n.clone()).collect();
+        let goal = parse_lean_term(goal_s, &locals, &env.global_names())?;
+        let mut state = ProofState::new(name, binders, goal, &env);
+        let proved = crate::lean::tactics::auto_prove_goal(&env, &mut state, max_depth);
+        Ok(json!({
+            "status": if proved { "QED" } else { "IN_PROGRESS" },
+            "proved": proved,
+            "tactics": state.tactic_log,
+            "certificates": state.certificates,
+            "lean4_code": export_proof_state_to_lean4(&state),
+            "infoview": state.format_infoview(),
+        }))
+    }
+
+    fn op_search_lemmas(&self, params: &Value) -> MathResult<Value> {
+        let query = params["query"]
+            .as_str()
+            .or_else(|| params["goal"].as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let limit = params["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+        let env = self.env.read();
+        let mut hits: Vec<(usize, Value)> = Vec::new();
+        for (name, entry) in &env.decls {
+            if name.starts_with('_') {
+                continue;
+            }
+            let ty_s = entry.ty().pretty();
+            let nl = name.to_lowercase();
+            let tl = ty_s.to_lowercase();
+            let score = if query.is_empty() {
+                1
+            } else if nl == query {
+                100
+            } else if nl.contains(&query) {
+                50
+            } else if tl.contains(&query) {
+                20
+            } else {
+                query
+                    .split_whitespace()
+                    .filter(|tok| tok.len() >= 2 && (nl.contains(tok) || tl.contains(tok)))
+                    .count()
+            };
+            if score > 0 {
+                let kind = match entry {
+                    crate::lean::kernel::DeclEntry::Axiom { .. } => "axiom",
+                    crate::lean::kernel::DeclEntry::Def { .. } => "def",
+                    crate::lean::kernel::DeclEntry::Theorem { .. } => "theorem",
+                };
+                hits.push((score, json!({ "name": name, "kind": kind, "type": ty_s, "score": score })));
+            }
+        }
+        hits.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let results: Vec<Value> = hits.into_iter().take(limit).map(|(_, v)| v).collect();
+        Ok(json!({ "query": query, "count": results.len(), "matches": results }))
+    }
+
+    fn op_verify_axioms(&self, params: &Value) -> MathResult<Value> {
+        if let Some(script) = params["script"].as_str() {
+            let mut tmp_env = self.env.read().clone();
+            let check = self.op_check_script(&json!({ "script": script, "persist": false }))?;
+            let decls = parse_lean_script(script, &tmp_env.global_names())?;
+            let mut reports = Vec::new();
+            for d in decls {
+                if let Decl::Theorem { name, params: binders, goal, proof } = d {
+                    let full_ty = wrap_pi(&binders, tmp_env.elaborate_term(&binders, &goal));
+                    match proof {
+                        TheoremProof::Term(p) => {
+                            let elab_p = elaborate_proof_term(&tmp_env, &binders, &p, Some(&goal));
+                            let full_p = wrap_lam(&binders, elab_p);
+                            let _ = tmp_env.add_theorem(&name, full_ty, full_p);
+                        }
+                        TheoremProof::Tactics(_) => {
+                            let _ = tmp_env.add_theorem(&name, full_ty.clone(), Term::app(Term::cnst("_decision_cert"), full_ty));
+                        }
+                    }
+                    reports.push(axiom_report(&tmp_env, &name));
+                }
+            }
+            return Ok(json!({ "script_valid": check["valid"], "reports": reports }));
+        }
+        let name = params["name"]
+            .as_str()
+            .ok_or_else(|| MathError::Parse("Provide 'name' or 'script' for verify_axioms.".into()))?;
+        let env = self.env.read();
+        if !env.decls.contains_key(name) {
+            return Err(MathError::Eval(format!("Declaration '{name}' not found in environment.")));
+        }
+        Ok(axiom_report(&env, name))
+    }
+
+    fn op_batch_check(&self, params: &Value) -> MathResult<Value> {
+        let items = params["items"]
+            .as_array()
+            .ok_or_else(|| MathError::Parse("Provide 'items' array of { id?, script? | goal? }.".into()))?;
+        let mut results = Vec::new();
+        let mut passed = 0usize;
+        for (idx, item) in items.iter().enumerate() {
+            let id = item["id"].as_str().map(String::from).unwrap_or_else(|| format!("item_{idx}"));
+            let res = if item.get("script").is_some() {
+                self.op_check_script(item)
+            } else if item.get("goal").is_some() {
+                self.op_auto_prove(item)
+            } else {
+                Err(MathError::Parse("Each batch_check item requires 'script' or 'goal'.".into()))
+            };
+            match res {
+                Ok(v) => {
+                    let ok = v["valid"].as_bool().or_else(|| v["proved"].as_bool()).unwrap_or(false);
+                    if ok {
+                        passed += 1;
+                    }
+                    results.push(json!({ "id": id, "ok": ok, "result": v }));
+                }
+                Err(e) => {
+                    results.push(json!({ "id": id, "ok": false, "error": e.to_string() }));
+                }
+            }
+        }
+        Ok(json!({
+            "all_verified": passed == items.len(),
+            "passed": passed,
+            "total": items.len(),
+            "results": results,
+        }))
+    }
+}
+
+fn axiom_report(env: &LeanEnv, name: &str) -> Value {
+    let axioms: Vec<String> = env.collect_axioms(name).into_iter().collect();
+    let uses_sorry = axioms.iter().any(|a| a == "sorryAx");
+    let uses_classical = axioms.iter().any(|a| a == "Classical.em" || a == "propext" || a == "funext");
+    let uses_decision_cert = axioms.iter().any(|a| a == "_decision_cert");
+    let standard = [
+        "Nat", "Int", "Real", "Bool", "Bool.true", "Bool.false",
+        "True", "True.intro", "False", "False.elim", "Not", "And", "And.intro", "And.left", "And.right",
+        "Or", "Or.inl", "Or.inr", "Or.elim", "Iff", "Iff.intro", "Iff.mp", "Iff.mpr",
+        "Exists", "Exists.intro", "Eq", "Ne", "Eq.refl", "Eq.symm", "Eq.trans", "Eq.subst",
+        "Nat.zero", "Nat.succ", "Nat.rec", "Add", "Sub", "Mul", "Div", "Pow", "Neg",
+        "LT", "LE", "GT", "GE", "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.div", "Nat.mod", "Nat.gcd",
+        "Prod", "Prod.mk", "Prod.fst", "Prod.snd", "Sum", "Sum.inl", "Sum.inr", "Sum.elim",
+        "Option", "Option.none", "Option.some", "List", "List.nil", "List.cons", "List.length", "List.append",
+        "ite", "Bool.not", "Bool.and", "Bool.or", "Nat.beq", "Nat.ble",
+        "Classical.em", "funext", "propext", "congrArg", "_decision_cert",
+    ];
+    let custom_axioms: Vec<String> = axioms.iter().filter(|a| !standard.contains(&a.as_str())).cloned().collect();
+    json!({
+        "name": name,
+        "axioms": axioms,
+        "uses_sorry": uses_sorry,
+        "uses_classical": uses_classical,
+        "uses_decision_cert": uses_decision_cert,
+        "custom_axioms": custom_axioms,
+        "clean_kernel_proof": !uses_sorry && !uses_decision_cert && custom_axioms.is_empty(),
+    })
 }
 
 fn wrap_pi(binders: &[(String, Term)], mut body: Term) -> Term {

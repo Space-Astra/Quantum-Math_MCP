@@ -78,7 +78,7 @@ impl QuantumMathKernel {
         Ok(self.sessions.with_session(session_name, |s| s.apply_env(&parsed)))
     }
 
-    /// Unified tool dispatcher: routes all 35 QuantumMath MCP tools to the Rust kernel!
+    /// Unified tool dispatcher: routes all 36 QuantumMath MCP tools to the Rust kernel!
     pub fn dispatch(&self, tool: &str, args: &Value) -> KernelResponse {
         let start = Instant::now();
         let default_timeout_ms = *DEFAULT_TOOL_TIMEOUT_MS.get_or_init(|| {
@@ -126,6 +126,20 @@ impl QuantumMathKernel {
             "math_plot" => self.tool_plot(args, start),
             "formula_convert" => self.tool_converter(args, start),
             "formal_verify" => self.wrap_engine("formal_verify", args, start, formal::dispatch_formal),
+            "math_verify" => self.wrap_engine("math_verify", args, start, |op, p| {
+                match op.to_lowercase().as_str() {
+                    "verify_equivalence" | "equiv" => formal::verify_math::run_verify_equivalence(p),
+                    "verify_integral" | "integral" => formal::verify_math::run_verify_integral(p),
+                    "verify_ode" | "ode" => formal::verify_math::run_verify_ode(p),
+                    "verify_eigen" | "eigen" => formal::verify_math::run_verify_eigen(p),
+                    "verify_calc_chain" | "calc" | "chain" => formal::proof_checker::check_calc_proof(p),
+                    "smt_euf" | "euf" | "congruence_closure" => formal::smt_euf::run_smt_euf(p),
+                    "lean_auto_prove" | "auto_prove" => self.lean.dispatch("auto_prove", p),
+                    other => Err(MathError::Unsupported(format!(
+                        "Unknown math_verify operation '{other}'. Supported: verify_equivalence, verify_integral, verify_ode, verify_eigen, verify_calc_chain, smt_euf, lean_auto_prove."
+                    ))),
+                }
+            }),
             "lean_prove" => self.wrap_engine("lean_prove", args, start, |op, p| self.lean.dispatch(op, p)),
             "abstract_algebra" => self.wrap_engine("abstract_algebra", args, start, abstract_algebra::dispatch_abstract_algebra),
             "tensor_diffgeom" => self.wrap_engine("tensor_diffgeom", args, start, tensor_diffgeom::dispatch_tensor_diffgeom),

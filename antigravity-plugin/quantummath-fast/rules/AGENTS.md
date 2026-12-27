@@ -1,8 +1,8 @@
 # QuantumMath Fast Routing & Exactness Rules
 
-When performing mathematics, CAS simplification, symbolic matrices, ODE/PDE solving, formal verification (`smt_bv`/`smt_lra`/Hoare/CTL/induction), Lean 4 proofs, or cross-domain math (finance, crypto, ML, OR, geometry, physics, chemistry):
+When performing mathematics, CAS simplification, symbolic matrices, ODE/PDE solving, formal verification (`smt_bv`/`smt_lra`/`smt_euf`/Hoare/CTL/induction), mathematical claim verification (`math_verify`), Lean 4 proofs (`auto_prove`/37 tactics/`inductive`/`structure`), or cross-domain math (finance, crypto, ML, OR, geometry, physics, chemistry):
 
-- **Prefer `ServerName="quantummath-fast_quantummath-fast"`** over reading lazy schemas from `quantummath` (35 tools). Use these 4 compact tools directly via `call_mcp_tool`:
+- **Prefer `ServerName="quantummath-fast_quantummath-fast"`** over reading lazy schemas from `quantummath` (36 tools). Use these 4 compact tools directly via `call_mcp_tool`:
   - `qm_eval`: `{ "expression": "...", "session"?: "...", "pods"?: false, "compact"?: true, "timeout_ms"?: 10000, "nocache"?: false }`
   - `qm_batch`: `{ "calls": [{ "id"?: "k", "tool": "...", "operation"?: "...", "args"?: {...}, "nocache"?: false }], "mode"?: "parallel"|"pipeline", "session"?: "...", "stop_on_error"?: false, "compact"?: true, "timeout_ms"?: 10000 }` (max 32 calls)
   - `qm_call`: `{ "tool": "...", "operation"?: "...", "args"?: {...}, "compact"?: true, "include_image"?: false, "timeout_ms"?: 10000, "nocache"?: false }`
@@ -14,4 +14,4 @@ When performing mathematics, CAS simplification, symbolic matrices, ODE/PDE solv
   - For `linear_algebra` `eigen`, distinguish `eigenvalues_exact` / `eigenvectors_exact` from float `eigenvalues_approx`.
   - For `formal_verify` `smt_bv` (1–64 bit, supports `*`, `0b`, `>>>`, `s<`/`s<=`/`s>`/`s>=`, `rotl`/`rotr`), if `status` is `"UNKNOWN"` (`valid: null`), report the exact `reason` (`"conflict_limit"` vs `"timeout"`) and never claim it is `PROVED`.
   - `number_theory` `factor_int` accepts integer and scientific-notation integer strings (e.g. `"1.23e28"`).
-- **Load the `quantummath-fast` skill** whenever you need the full 35-tool `operation`/argument cheatsheet or copy-paste `qm_batch` recipes.
+- **Load the `quantummath-fast` skill** whenever you need the full 36-tool `operation`/argument cheatsheet or copy-paste `qm_batch` recipes.

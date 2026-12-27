@@ -31,13 +31,13 @@ pub fn list_resources_json() -> &'static [Value] {
             json!({
                 "uri": "qmath://guide/formal-verification",
                 "name": "QuantumMath Formal Verification Guide",
-                "description": "Reference for Exact SMT (QF_LRA/QF_LIA/QF_BV), Sturm/SOS Inequality Proving, Induction, Hoare WP Program Verification, CTL Model Checking, and Proof Auditing.",
+                "description": "Reference for Exact SMT (QF_LRA/QF_LIA/QF_BV/QF_EUF), Sturm/SOS Inequality Proving, Induction, Hoare WP, CTL Model Checking, Calc Proof Auditing, and math_verify (36th tool).",
                 "mimeType": "text/markdown"
             }),
             json!({
                 "uri": "qmath://guide/lean4-prover",
                 "name": "QuantumMath Built-in Lean 4 Dependent Type Prover Guide",
-                "description": "Reference for Lean 4 syntax, Curry-Howard proof terms, interactive tactic REPL (22 tactics), and Lean 4 export.",
+                "description": "Reference for Lean 4 syntax, inductive/structure, Curry-Howard proof terms, interactive tactic REPL (37 tactics + aesop auto_prove), axiom auditing, and Lean 4 export.",
                 "mimeType": "text/markdown"
             }),
             json!({
@@ -160,29 +160,32 @@ const WOLFRAM_GUIDE_MD: &str = r#"# QuantumMath-MCP (Pure-Rust Kernel) Quick Ref
 - **LaTeX Input**: `\frac{x^2 - 1}{x - 1}`, `\sqrt{x^2 + 1}`, `\sin^2(x) + \cos^2(x)`
 "#;
 
-const FORMAL_VERIFY_GUIDE_MD: &str = r#"# QuantumMath Formal Verification Guide (`formal_verify`)
+const FORMAL_VERIFY_GUIDE_MD: &str = r#"# QuantumMath Formal Verification Guide (`formal_verify` & `math_verify`)
 
 1. **Exact Linear SMT (`smt_solve`, `smt_prove`)**: Uses Exact `BigRational` Dutertre-de Moura Simplex + Branch & Bound (`int_vars`) with infinitesimal strict bounds and Farkas conflict witnesses.
-2. **Bit-Vector SMT (`smt_bv`)**: Hash-consed DAG bit-blasting (`bit_width: 1..=64`) into a Pure-Rust CDCL SAT solver (2-watched literals, 1-UIP, VSIDS, Luby restarts) with cooperative timeout (`timeout_ms`, default 5000 ms) and conflict budget (`max_conflicts`, returning `UNKNOWN` on timeout) to prove bitwise identities or find exact wrap-around overflow counterexamples.
-3. **Real Algebraic / Polynomial Inequalities (`prove_inequality`)**: Exact Sturm's Theorem on univariate polynomials over $\mathbb{Q}[x]$ and Exact Rational LDLᵀ Sum-of-Squares certificates on multivariate quadratics.
-4. **Mathematical Induction (`prove_induction`)**: Proves `summation` closed forms, `recurrence` solutions, and `divisibility` theorems over $\mathbb{N}$.
-5. **Hoare Logic & Weakest Precondition Program Verifier (`verify_hoare`)**: Verifies `{P} C {Q}` with loop invariants & termination variants by discharging all VCs through the Exact SMT solver.
-6. **CTL Finite-State Model Checker (`model_check`)**: Evaluates `AG`, `AF`, `EG`, `EF`, `AX`, `EX`, `E[p U q]`, `A[p U q]` over Kripke structures with shortest BFS counterexample traces.
-7. **LCF Proof Certificate Checker (`check_proof`)**: Independently audits step-by-step propositional natural deduction or equational proofs.
+2. **Bit-Vector SMT (`smt_bv`)**: Hash-consed DAG bit-blasting (`bit_width: 1..=64`, supports `*`, `0b`, `>>>`, `s<`/`s<=`/`s>`/`s>=`, `rotl`/`rotr`) into a Pure-Rust CDCL SAT solver (2-watched literals, 1-UIP, VSIDS, Luby restarts) with cooperative timeout (`timeout_ms`) and conflict budget (`max_conflicts`, returning `UNKNOWN` with distinct `"timeout"` vs `"conflict_limit"` reason).
+3. **Congruence Closure SMT (`smt_euf`)**: Pure-Rust `QF_EUF` Union-Find + signature table proving ground equational entailment with auditable merge trace and finite-model counterexamples.
+4. **Real Algebraic / Polynomial Inequalities (`prove_inequality`)**: Exact Sturm's Theorem on univariate polynomials over $\mathbb{Q}[x]$ and Exact Rational LDLᵀ Sum-of-Squares certificates on multivariate quadratics.
+5. **Mathematical Induction (`prove_induction`)**: Proves `summation` closed forms, `recurrence` solutions, and `divisibility` theorems over $\mathbb{N}$.
+6. **Hoare Logic & Weakest Precondition Program Verifier (`verify_hoare`)**: Verifies `{P} C {Q}` with loop invariants & termination variants by discharging all VCs through the Exact SMT solver.
+7. **CTL Finite-State Model Checker (`model_check`)**: Evaluates `AG`, `AF`, `EG`, `EF`, `AX`, `EX`, `E[p U q]`, `A[p U q]` over Kripke structures with shortest BFS counterexample traces.
+8. **LCF Proof Certificate Checker (`check_proof`)**: Independently audits propositional natural deduction (CDCL SAT), equational proofs, and mixed `calc`/`inequality` chains (`=`, `<=`, `<`, `>=`, `>`).
+9. **Dedicated Math Verification Tool (`math_verify`)**: `verify_equivalence` (exact + counterexample), `verify_integral` (indefinite derivative & definite Gauss-Kronrod), `verify_ode` (symbolic substitution + ICs), `verify_eigen` (exact `A*v = λ*v`), `verify_calc_chain`, `smt_euf`, and `lean_auto_prove`.
 "#;
 
 const LEAN4_GUIDE_MD: &str = r#"# QuantumMath Built-in Lean 4 Prover (`lean_prove`)
 
 ## Trusted Dependent Type Theory Kernel
 - Universes: `Prop` (`Sort 0`, impredicative with proof irrelevance), `Type` (`Sort 1`), `Type u`
-- Reductions: β, δ (`def` unfolding), ζ (`let`), ι (`Nat.add`, `Nat.mul`, `Nat.pow`, `Nat.rec`), η
-- Syntax: `def`, `axiom`, `theorem`, `lemma`, `example`, `#check`, `#eval`, `#print`
+- Reductions: β, δ (`def`/`abbrev` unfolding), ζ (`let`), ι (`Nat.add`/`mul`/`pow`/`div`/`mod`/`gcd`/`rec`, `Prod.fst`/`snd`, `Sum.elim`, `List.length`/`append`, `Bool.*`, `ite`, user `structure` projections), η
+- Built-in Types: `Nat`, `Int`, `Real`, `Bool`, `Prod`, `Sum`, `Option`, `List`, `ite`, `%`, `⟨a, b⟩`
+- Syntax: `def`, `abbrev`, `axiom`, `inductive`, `structure`, `theorem`, `lemma`, `example`, `#check`, `#eval`, `#reduce`, `#print axioms`
 
-## 22 Supported Lean 4 / Mathlib Tactics
-- **Core Logic & Dependent Types**: `intro`/`intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor`, `left`, `right`, `cases`, `induction`, `have`, `use`, `contradiction`, `exfalso`, `symm`, `trans`
-- **Rewriting & Simplification**: `rw [h, ← h2]`, `simp`, `simp [h]`
-- **Mathlib Automation (Exact Rust Engines)**: `ring` (CAS polynomial), `linarith` (Exact BigRational QF_LRA), `omega` (Exact QF_LIA + `Nat >= 0`), `nlinarith` / `positivity` (Exact Sturm/SOS), `tauto` / `decide` (DPLL SAT + WHNF), `bv_decide` (Exact QF_BV bit-blasting)
-- **Interactive Tree Search**: `start_proof` -> `apply_tactic` -> `undo_tactic` -> `proof_state` -> `export_lean4`
+## 37 Supported Lean 4 / Mathlib Tactics
+- **Core Logic & Dependent Types**: `intro`/`intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor`, `left`, `right`, `cases`, `induction`, `have`, `use`, `obtain`/`rcases`, `specialize`, `revert`, `clear`, `congr`, `split_ifs`, `contradiction`, `exfalso`, `symm`, `trans`
+- **Rewriting & Simplification**: `rw [h, ← h2]`, `simp`, `simp [h]`, `push_neg`, `by_contra`, `ring_nf`, `calc`
+- **Mathlib Automation (Exact Rust Engines)**: `norm_num`, `field_simp`, `ring`, `linarith` (`QF_LRA`), `omega` (`QF_LIA`), `nlinarith`/`positivity` (Sturm/SOS), `tauto`/`decide` (CDCL SAT + WHNF), `bv_decide` (`QF_BV`), `cc` (`QF_EUF` congruence closure), `exact?`/`apply?`, `aesop`/`auto`
+- **Operations**: `check_script`, `start_proof`, `apply_tactic`, `undo_tactic`, `proof_state`, `auto_prove`, `search_lemmas`, `verify_axioms`, `batch_check`, `export_lean4`, `check_term`, `eval_term`, `list_theorems`, `reset_env`, `run_external_lean`
 "#;
 
 const ADVANCED_MATH_GUIDE_MD: &str = r#"# QuantumMath Expanded Math Tools Guide

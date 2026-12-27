@@ -40,10 +40,45 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
     writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).unwrap();
     stdin.flush().unwrap();
 
-    // 2. List tools -> verify all 35 tools registered (including formal_verify, lean_prove, 5 expanded, and 8 cross-domain engines!)
+    // 2. List tools -> verify all 36 tools registered (including formal_verify, math_verify, lean_prove, 5 expanded, and 8 cross-domain engines!)
     let tools = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }));
     let tool_arr = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tool_arr.len(), 35);
+    assert_eq!(tool_arr.len(), 36);
+
+    // 2f. Call math_verify (36th tool) and lean_prove.auto_prove over MCP stdio!
+    let mv = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 28,
+        "method": "tools/call",
+        "params": {
+            "name": "math_verify",
+            "arguments": {
+                "operation": "verify_ode",
+                "ode": "y'' + y == 0",
+                "solution": "cos(x)",
+                "initial_conditions": [{ "x": 0, "y": 1, "yp": 0 }]
+            }
+        }
+    }));
+    assert_eq!(mv["result"]["isError"], false);
+    let mv_payload: Value = serde_json::from_str(mv["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(mv_payload["result"]["status"], "PROVED");
+
+    let ap = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 29,
+        "method": "tools/call",
+        "params": {
+            "name": "lean_prove",
+            "arguments": {
+                "operation": "auto_prove",
+                "goal": "∀ (P Q : Prop), P ∧ Q → Q ∧ P"
+            }
+        }
+    }));
+    assert_eq!(ap["result"]["isError"], false);
+    let ap_payload: Value = serde_json::from_str(ap["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ap_payload["result"]["status"], "QED");
 
     // 2e. Call financial_actuarial and bio_chem_math over MCP stdio!
     let fin = send(&mut stdin, &mut reader, json!({
@@ -215,7 +250,7 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
     assert_eq!(batch_arr.len(), 2);
     assert_eq!(batch_arr[0]["id"], 11);
     assert_eq!(batch_arr[1]["id"], 12);
-    assert_eq!(batch_arr[1]["result"]["tools"].as_array().unwrap().len(), 35);
+    assert_eq!(batch_arr[1]["result"]["tools"].as_array().unwrap().len(), 36);
 
     drop(stdin);
     let _ = child.wait();

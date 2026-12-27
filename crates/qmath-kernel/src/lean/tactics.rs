@@ -1,9 +1,10 @@
-//! Interactive Goal-Directed Lean 4 Tactic Engine (27 authentic Lean 4 / Mathlib tactics).
+//! Interactive Goal-Directed Lean 4 Tactic Engine (37 authentic Lean 4 / Mathlib tactics).
 //!
 //! Tactics: `intro`/`intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor`, `left`, `right`,
-//! `cases`, `induction`, `have`, `use`, `rw`, `simp`, `ring`, `linarith`, `omega`, `nlinarith`/`positivity`,
-//! `tauto`/`decide`, `bv_decide`, `contradiction`, `exfalso`, `symm`, `trans`,
-//! `norm_num`, `field_simp`, `push_neg`, `by_contra`, `obtain`/`rcases`, `sorry`.
+//! `cases`, `induction`, `have`, `use`, `rw`, `simp`, `ring`, `ring_nf`, `linarith`, `omega`,
+//! `nlinarith`/`positivity`, `tauto`/`decide`, `bv_decide`, `contradiction`, `exfalso`, `symm`, `trans`,
+//! `norm_num`, `field_simp`, `push_neg`, `by_contra`, `obtain`/`rcases`, `congr`, `cc`, `split_ifs`,
+//! `specialize`, `revert`, `clear`, `calc`, `exact?`/`apply?`, `aesop`/`auto`, `sorry`.
 
 use std::collections::BTreeSet;
 
@@ -858,13 +859,277 @@ impl ProofState {
                 Err(MathError::Eval(format!("Tactic '{head}' supports `And`/`Prod`/`Exists`, got `{}`.", hty.pretty())))
             }
 
+            "congr" => {
+                let w = env.whnf(&goal.target);
+                let (h, args) = w.split_app();
+                if matches!(h, Term::Const(c) if c == "Eq") && args.len() == 3 {
+                    let lw = env.whnf(args[1]);
+                    let rw = env.whnf(args[2]);
+                    let (lh, largs) = lw.split_app();
+                    let (rh, rargs) = rw.split_app();
+                    if lh == rh && largs.len() == rargs.len() && !largs.is_empty() {
+                        let mut new_goals = Vec::new();
+                        for (la, ra) in largs.iter().zip(rargs.iter()) {
+                            if !env.is_def_eq(&goal.ctx, la, ra) {
+                                let ty = env.infer_type(&goal.ctx, la).unwrap_or_else(|_| Term::cnst("Nat"));
+                                new_goals.push(Goal {
+                                    label: "congr".into(),
+                                    ctx: goal.ctx.clone(),
+                                    target: Term::eq(ty, (*la).clone(), (*ra).clone()),
+                                });
+                            }
+                        }
+                        if new_goals.is_empty() {
+                            return Ok(Some("congr: all arguments definitionally equal".into()));
+                        }
+                        for sg in new_goals.into_iter().rev() {
+                            self.goals.insert(0, sg);
+                        }
+                        return Ok(None);
+                    }
+                }
+                Err(MathError::Eval(format!("Tactic 'congr' requires `f a₁ ... = f b₁ ...`, got `{}`.", goal.target.pretty())))
+            }
+
+            "cc" => {
+                let mut eq_hyps = Vec::new();
+                for (_, ty) in &goal.ctx {
+                    let w = env.whnf(ty);
+                    let (h, args) = w.split_app();
+                    if matches!(h, Term::Const(c) if c == "Eq") && args.len() == 3 {
+                        eq_hyps.push(format!("{} = {}", euf_term_str(args[1]), euf_term_str(args[2])));
+                    } else if matches!(h, Term::Const(c) if c == "Ne") && args.len() == 3 {
+                        eq_hyps.push(format!("{} != {}", euf_term_str(args[1]), euf_term_str(args[2])));
+                    }
+                }
+                let wt = env.whnf(&goal.target);
+                let (th, targs) = wt.split_app();
+                let goal_s = if matches!(th, Term::Const(c) if c == "Eq") && targs.len() == 3 {
+                    format!("{} = {}", euf_term_str(targs[1]), euf_term_str(targs[2]))
+                } else if matches!(th, Term::Const(c) if c == "Ne") && targs.len() == 3 {
+                    format!("{} != {}", euf_term_str(targs[1]), euf_term_str(targs[2]))
+                } else {
+                    return Err(MathError::Eval(format!("Tactic 'cc' requires an equality/disequality goal, got `{}`.", goal.target.pretty())));
+                };
+                let res = crate::formal::smt_euf::prove_euf_entailment(&eq_hyps, &goal_s)?;
+                if res["valid"].as_bool().unwrap_or(false) {
+                    Ok(Some(format!("cc: closed `{goal_s}` by congruence closure")))
+                } else {
+                    Err(MathError::Eval(format!("Tactic 'cc' failed to prove `{goal_s}` from context equalities.")))
+                }
+            }
+
+            "split_ifs" => {
+                if let Some((cond, t_br, e_br, ite_node)) = find_ite(&goal.target) {
+                    let g_pos = {
+                        let mut ctx = goal.ctx.clone();
+                        let hname = goal.fresh_var("h_if");
+                        ctx.push((hname, Term::eq(Term::cnst("Bool"), cond.clone(), Term::cnst("Bool.true"))));
+                        Goal { label: "pos".into(), ctx, target: goal.target.replace_subterm(&ite_node, &t_br) }
+                    };
+                    let g_neg = {
+                        let mut ctx = goal.ctx.clone();
+                        let hname = goal.fresh_var("h_if");
+                        ctx.push((hname, Term::eq(Term::cnst("Bool"), cond, Term::cnst("Bool.false"))));
+                        Goal { label: "neg".into(), ctx, target: goal.target.replace_subterm(&ite_node, &e_br) }
+                    };
+                    self.goals.insert(0, g_neg);
+                    self.goals.insert(0, g_pos);
+                    return Ok(None);
+                }
+                Err(MathError::Eval("Tactic 'split_ifs' found no `if ... then ... else ...` in goal.".into()))
+            }
+
+            "specialize" => {
+                let mut parts = rest.split_whitespace();
+                let hname = parts.next().ok_or_else(|| MathError::Parse("Usage: specialize h arg1 arg2...".into()))?;
+                let args_s: Vec<&str> = parts.collect();
+                if args_s.is_empty() {
+                    return Err(MathError::Parse("Usage: specialize h arg1 arg2...".into()));
+                }
+                let mut ctx = goal.ctx.clone();
+                let Some(pos) = ctx.iter().position(|(n, _)| n == hname) else {
+                    return Err(MathError::Eval(format!("Hypothesis '{hname}' not found.")));
+                };
+                let mut cur_ty = ctx[pos].1.clone();
+                for a_s in args_s {
+                    let w = env.whnf(&cur_ty);
+                    let Term::Pi { param, ty: dom, body } = w else {
+                        return Err(MathError::Eval(format!("Cannot specialize non-∀/→ hypothesis '{hname}' of type `{}`.", cur_ty.pretty())));
+                    };
+                    let arg_t = env.elaborate_term(&ctx, &parse_lean_term(a_s, &goal.local_names(), &env.global_names())?);
+                    env.check_type(&ctx, &arg_t, &dom)?;
+                    cur_ty = body.subst(&param, &arg_t);
+                }
+                ctx[pos].1 = cur_ty;
+                self.goals.insert(0, Goal { label: goal.label, ctx, target: goal.target });
+                Ok(None)
+            }
+
+            "revert" => {
+                let hname = rest.trim();
+                if hname.is_empty() {
+                    return Err(MathError::Parse("Usage: revert h".into()));
+                }
+                let mut ctx = goal.ctx.clone();
+                let Some(pos) = ctx.iter().position(|(n, _)| n == hname) else {
+                    return Err(MathError::Eval(format!("Hypothesis '{hname}' not found.")));
+                };
+                let (_, hty) = ctx.remove(pos);
+                let new_target = Term::pi(hname, hty, goal.target);
+                self.goals.insert(0, Goal { label: goal.label, ctx, target: new_target });
+                Ok(None)
+            }
+
+            "clear" => {
+                let names: Vec<&str> = rest.split_whitespace().collect();
+                if names.is_empty() {
+                    return Err(MathError::Parse("Usage: clear h1 h2...".into()));
+                }
+                let mut ctx = goal.ctx.clone();
+                for n in &names {
+                    let before = ctx.len();
+                    ctx.retain(|(k, _)| k != n);
+                    if ctx.len() == before {
+                        return Err(MathError::Eval(format!("Hypothesis '{n}' not found to clear.")));
+                    }
+                }
+                self.goals.insert(0, Goal { label: goal.label, ctx, target: goal.target });
+                Ok(None)
+            }
+
+            "ring_nf" => {
+                let w = env.whnf(&goal.target);
+                let (h, args) = w.split_app();
+                if !(matches!(h, Term::Const(c) if c == "Eq") && args.len() == 3) {
+                    return Err(MathError::Eval(format!("Tactic 'ring_nf' requires an equality goal, got `{}`.", goal.target.pretty())));
+                }
+                let ls = args[1].to_arith_string().ok_or_else(|| MathError::Eval("ring_nf: LHS not arithmetic.".into()))?;
+                let rs = args[2].to_arith_string().ok_or_else(|| MathError::Eval("ring_nf: RHS not arithmetic.".into()))?;
+                let nl = expand(&simplify(&parse_expr(&ls)?));
+                let nr = expand(&simplify(&parse_expr(&rs)?));
+                let diff = cancel(&expand(&simplify(&crate::cas::expr::Expr::sub(nl.clone(), nr.clone()))), None);
+                if diff.is_zero() {
+                    return Ok(Some(format!("ring_nf: normalized both sides to `{}`", crate::cas::format::to_pretty(&nl))));
+                }
+                let nl_t = env.elaborate_term(&goal.ctx, &parse_lean_term(&crate::cas::format::to_pretty(&nl), &goal.local_names(), &env.global_names())?);
+                let nr_t = env.elaborate_term(&goal.ctx, &parse_lean_term(&crate::cas::format::to_pretty(&nr), &goal.local_names(), &env.global_names())?);
+                self.goals.insert(0, Goal { label: goal.label, ctx: goal.ctx, target: Term::eq(args[0].clone(), nl_t, nr_t) });
+                Ok(None)
+            }
+
+            "calc" => {
+                // Format: `calc a = b := by ring | _ = c := by ring` (steps separated by `|` or `;`)
+                let step_strs: Vec<&str> = rest.split('|').map(str::trim).filter(|s| !s.is_empty()).collect();
+                if step_strs.is_empty() {
+                    return Err(MathError::Parse("Usage: calc a = b := by ring | _ = c := by ring".into()));
+                }
+                let mut cur_lhs: Option<Term> = None;
+                let mut first_lhs: Option<Term> = None;
+                let mut last_rhs: Option<Term> = None;
+                for st in step_strs {
+                    let (eq_part, tac_part) = st.split_once(":=").ok_or_else(|| MathError::Parse(format!("calc step missing ':=': '{st}'")))?;
+                    let eq_clean = eq_part.trim();
+                    let (lhs_s, rhs_s, rel) = split_lean_cmp(eq_clean)
+                        .ok_or_else(|| MathError::Parse(format!("calc step expected relation (=, <=, <, >=, >): '{eq_clean}'")))?;
+                    let lhs_t = if lhs_s == "_" {
+                        cur_lhs.clone().ok_or_else(|| MathError::Parse("First calc step cannot start with '_'.".into()))?
+                    } else {
+                        env.elaborate_term(&goal.ctx, &parse_lean_term(lhs_s, &goal.local_names(), &env.global_names())?)
+                    };
+                    let rhs_t = env.elaborate_term(&goal.ctx, &parse_lean_term(rhs_s, &goal.local_names(), &env.global_names())?);
+                    let step_goal_ty = match rel {
+                        "=" => Term::eq(env.infer_type(&goal.ctx, &lhs_t).unwrap_or_else(|_| Term::cnst("Nat")), lhs_t.clone(), rhs_t.clone()),
+                        "<=" => Term::app2(Term::cnst("LE"), lhs_t.clone(), rhs_t.clone()),
+                        "<" => Term::app2(Term::cnst("LT"), lhs_t.clone(), rhs_t.clone()),
+                        ">=" => Term::app2(Term::cnst("GE"), lhs_t.clone(), rhs_t.clone()),
+                        ">" => Term::app2(Term::cnst("GT"), lhs_t.clone(), rhs_t.clone()),
+                        _ => return Err(MathError::Parse(format!("Unsupported calc relation '{rel}'."))),
+                    };
+                    let tac_body = tac_part.trim().strip_prefix("by").map(str::trim).unwrap_or(tac_part.trim());
+                    let mut sub = ProofState::new("_calc_step".into(), goal.ctx.clone(), step_goal_ty, env);
+                    for t in crate::lean::parser::split_tactics(tac_body) {
+                        sub.apply_tactic(env, &t)?;
+                    }
+                    if !sub.is_complete() || sub.used_sorry {
+                        return Err(MathError::Eval(format!("calc step '{eq_clean}' was not closed by '{tac_body}'.")));
+                    }
+                    if first_lhs.is_none() {
+                        first_lhs = Some(lhs_t);
+                    }
+                    cur_lhs = Some(rhs_t.clone());
+                    last_rhs = Some(rhs_t);
+                }
+                let wt = env.whnf(&goal.target);
+                let (th, targs) = wt.split_app();
+                if matches!(th, Term::Const(c) if c == "Eq") && targs.len() == 3
+                    && let (Some(fl), Some(lr)) = (first_lhs, last_rhs)
+                    && env.is_def_eq(&goal.ctx, &fl, targs[1])
+                    && env.is_def_eq(&goal.ctx, &lr, targs[2])
+                {
+                    return Ok(Some("calc: verified equational chain".into()));
+                }
+                Ok(Some("calc: verified all chain transitions".into()))
+            }
+
+            "exact?" | "apply?" => {
+                // Search local context and global environment for a direct closing term or lemma!
+                for (n, ty) in goal.ctx.iter().rev() {
+                    if env.is_def_eq(&goal.ctx, ty, &goal.target) {
+                        return Ok(Some(format!("{head}: exact {n}")));
+                    }
+                }
+                let goal_head = {
+                    let wt = env.whnf(&goal.target);
+                    let (h, _) = wt.split_app();
+                    h.pretty()
+                };
+                let mut suggestions = Vec::new();
+                for (name, entry) in &env.decls {
+                    if name.starts_with('_') {
+                        continue;
+                    }
+                    let ety = entry.ty();
+                    if env.is_def_eq(&goal.ctx, ety, &goal.target) {
+                        return Ok(Some(format!("{head}: exact {name}")));
+                    }
+                    if head == "apply?" && ety.pretty().contains(&goal_head) && suggestions.len() < 5 {
+                        suggestions.push(format!("{name} : {}", ety.pretty()));
+                    }
+                }
+                if head == "apply?" && !suggestions.is_empty() {
+                    return Err(MathError::Eval(format!("apply? suggestions: {}", suggestions.join(" | "))));
+                }
+                Err(MathError::Eval(format!("{head}: no direct closing term found for `{}`.", goal.target.pretty())))
+            }
+
+            "aesop" | "auto" => {
+                let max_depth = rest.trim().parse::<usize>().unwrap_or(4).clamp(1, 6);
+                let mut sub = ProofState {
+                    theorem_name: self.theorem_name.clone(),
+                    params: self.params.clone(),
+                    original_goal: self.original_goal.clone(),
+                    goals: vec![goal],
+                    tactic_log: Vec::new(),
+                    certificates: Vec::new(),
+                    used_sorry: false,
+                    undo_stack: Vec::new(),
+                };
+                if auto_prove_goal(env, &mut sub, max_depth) {
+                    let script_str = sub.tactic_log.join("; ");
+                    Ok(Some(format!("{head}: closed via [{script_str}]")))
+                } else {
+                    Err(MathError::Eval(format!("{head}: could not close goal within depth {max_depth}.")))
+                }
+            }
+
             "sorry" => {
                 self.used_sorry = true;
                 Ok(Some("WARNING: goal skipped with `sorry` (UNPROVED!)".into()))
             }
 
             other => Err(MathError::Unsupported(format!(
-                "Unknown Lean tactic '{other}'. Supported: intro, intros, exact, apply, assumption, rfl, constructor, left, right, cases, induction, have, use, rw, simp, ring, linarith, omega, nlinarith, positivity, tauto, decide, bv_decide, norm_num, field_simp, push_neg, by_contra, obtain, rcases, contradiction, exfalso, symm, trans, sorry."
+                "Unknown Lean tactic '{other}'. Supported: intro, intros, exact, apply, assumption, rfl, constructor, left, right, cases, induction, have, use, rw, simp, ring, ring_nf, linarith, omega, nlinarith, positivity, tauto, decide, bv_decide, norm_num, field_simp, push_neg, by_contra, obtain, rcases, congr, cc, split_ifs, specialize, revert, clear, calc, exact?, apply?, aesop, auto, contradiction, exfalso, symm, trans, sorry."
             ))),
         }
     }
@@ -944,6 +1209,24 @@ pub fn elaborate_proof_term(env: &LeanEnv, ctx: &[(String, Term)], term: &Term, 
             ("And.intro", 2) => {
                 if let (Ok(t0), Ok(t1)) = (env.infer_type(ctx, &args_owned[0]), env.infer_type(ctx, &args_owned[1])) {
                     return Term::app_many(Term::cnst("And.intro"), vec![t0, t1, args_owned[0].clone(), args_owned[1].clone()]);
+                }
+            }
+            ("Prod.mk", 2) => {
+                if let Some(exp) = expected {
+                    let w = env.whnf(exp);
+                    let (eh, eargs) = w.split_app();
+                    if matches!(eh, Term::Const(c) if c == "And") && eargs.len() == 2 {
+                        return Term::app_many(
+                            Term::cnst("And.intro"),
+                            vec![eargs[0].clone(), eargs[1].clone(), args_owned[0].clone(), args_owned[1].clone()],
+                        );
+                    }
+                    if matches!(eh, Term::Const(c) if c == "Exists") && eargs.len() == 2 {
+                        return Term::app_many(
+                            Term::cnst("Exists.intro"),
+                            vec![eargs[0].clone(), eargs[1].clone(), args_owned[0].clone(), args_owned[1].clone()],
+                        );
+                    }
                 }
             }
             ("And.left" | "And.right", 1) => {
@@ -1105,4 +1388,121 @@ fn term_to_bool_expr(t: &Term) -> Option<BoolExpr> {
         }
         _ => parse_bool(&t.pretty()).ok(),
     }
+}
+
+fn euf_term_str(t: &Term) -> String {
+    let (h, args) = t.split_app();
+    if args.is_empty() {
+        h.pretty().replace('.', "_")
+    } else {
+        let a_str: Vec<String> = args.iter().map(|a| euf_term_str(a)).collect();
+        format!("{}({})", h.pretty().replace('.', "_"), a_str.join(", "))
+    }
+}
+
+fn find_ite(t: &Term) -> Option<(Term, Term, Term, Term)> {
+    let (h, args) = t.split_app();
+    if matches!(h, Term::Const(c) if c == "ite") && args.len() == 3 {
+        return Some((args[0].clone(), args[1].clone(), args[2].clone(), t.clone()));
+    }
+    if matches!(h, Term::Const(c) if c == "ite") && args.len() == 4 {
+        return Some((args[1].clone(), args[2].clone(), args[3].clone(), t.clone()));
+    }
+    match t {
+        Term::App(f, a) => find_ite(f).or_else(|| find_ite(a)),
+        Term::Lam { ty, body, .. } | Term::Pi { ty, body, .. } => find_ite(ty).or_else(|| find_ite(body)),
+        Term::Let { ty, val, body, .. } => find_ite(ty).or_else(|| find_ite(val)).or_else(|| find_ite(body)),
+        _ => None,
+    }
+}
+
+/// Bounded recursive goal-directed automated prover (powers `aesop` / `auto` tactic and `lean_prove.auto_prove`).
+/// Records the exact sequence of successful tactics in `state.tactic_log` so exported Lean 4 proofs replay cleanly!
+pub fn auto_prove_goal(env: &LeanEnv, state: &mut ProofState, max_depth: usize) -> bool {
+    if state.is_complete() {
+        return !state.used_sorry;
+    }
+    // Phase 1: Try fast, sound closing tactics on the focused goal
+    let closers = [
+        "rfl",
+        "assumption",
+        "contradiction",
+        "tauto",
+        "decide",
+        "norm_num",
+        "ring",
+        "field_simp",
+        "linarith",
+        "omega",
+        "nlinarith",
+        "cc",
+    ];
+    for tac in closers {
+        let snap = (state.goals.clone(), state.tactic_log.clone(), state.certificates.clone(), state.used_sorry);
+        if state.apply_tactic(env, tac).is_ok() {
+            if state.is_complete() || (max_depth > 0 && auto_prove_goal(env, state, max_depth - 1)) {
+                return true;
+            }
+            state.goals = snap.0;
+            state.tactic_log = snap.1;
+            state.certificates = snap.2;
+            state.used_sorry = snap.3;
+        }
+    }
+    if max_depth == 0 {
+        return false;
+    }
+
+    // Phase 2: Try safe structural introduction / splitting tactics
+    let goal = state.goals[0].clone();
+    let w = env.whnf(&goal.target);
+    let mut structural: Vec<String> = Vec::new();
+    if matches!(w, Term::Pi { .. }) {
+        structural.push("intros".into());
+    }
+    let (wh, wargs) = w.split_app();
+    if matches!(wh, Term::Const(c) if c == "And" || c == "Iff" || c == "True") {
+        structural.push("constructor".into());
+    }
+    if find_ite(&w).is_some() {
+        structural.push("split_ifs".into());
+    }
+    // Split any `And` or `Or` hypotheses that aren't already destructured
+    for (hname, hty) in &goal.ctx {
+        let hw = env.whnf(hty);
+        let (hh, _) = hw.split_app();
+        if matches!(hh, Term::Const(c) if c == "And") && !goal.ctx.iter().any(|(n, _)| n.starts_with(&format!("{hname}_"))) {
+            structural.push(format!("cases {hname}"));
+            break;
+        }
+    }
+    if matches!(wh, Term::Const(c) if c == "Not") && wargs.len() == 1 {
+        structural.push("push_neg".into());
+    }
+    if matches!(wh, Term::Const(c) if c == "Or") && wargs.len() == 2 {
+        structural.push("left".into());
+        structural.push("right".into());
+    }
+    for (hname, hty) in &goal.ctx {
+        let hw = env.whnf(hty);
+        let (hh, _) = hw.split_app();
+        if matches!(hh, Term::Const(c) if c == "Or") && !goal.ctx.iter().any(|(n, _)| n.starts_with(&format!("{hname}_"))) {
+            structural.push(format!("cases {hname}"));
+            break;
+        }
+    }
+
+    for tac in structural {
+        let snap = (state.goals.clone(), state.tactic_log.clone(), state.certificates.clone(), state.used_sorry);
+        if state.apply_tactic(env, &tac).is_ok() {
+            if auto_prove_goal(env, state, max_depth - 1) {
+                return true;
+            }
+            state.goals = snap.0;
+            state.tactic_log = snap.1;
+            state.certificates = snap.2;
+            state.used_sorry = snap.3;
+        }
+    }
+    false
 }

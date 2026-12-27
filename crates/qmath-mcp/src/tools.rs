@@ -532,7 +532,7 @@ pub fn list_tools_json() -> &'static [Value] {
                     json!({
                         "operation": {
                             "type": "string",
-                            "enum": ["smt_solve", "smt_prove", "smt_bv", "prove_inequality", "prove_induction", "verify_hoare", "model_check", "check_proof"]
+                            "enum": ["smt_solve", "smt_prove", "smt_bv", "smt_euf", "prove_inequality", "prove_induction", "verify_hoare", "model_check", "check_proof"]
                         },
                         "constraints": { "type": "array", "items": { "type": "string" }, "description": "Linear arithmetic formulas for smt_solve." },
                         "assumptions": { "type": "array", "items": { "type": "string" }, "description": "Premises for smt_prove." },
@@ -567,7 +567,7 @@ pub fn list_tools_json() -> &'static [Value] {
                         "transitions": { "type": "array", "description": "Directed state transitions [[from, to], ...]." },
                         "labels": { "type": "object", "description": "Map state_name -> [atomic_propositions]." },
                         "property": { "type": "string", "description": "CTL temporal property e.g. 'AG ~(crit1 & crit2)' or 'AG (req -> AF ack)'." },
-                        "proof_kind": { "type": "string", "enum": ["propositional", "equational"], "description": "Mode for check_proof." },
+                        "proof_kind": { "type": "string", "enum": ["propositional", "equational", "calc", "inequality"], "description": "Mode for check_proof." },
                         "steps": { "type": "array", "description": "Ordered proof steps for check_proof." },
                         "goal": { "type": "string", "description": "Target goal formula for propositional check_proof." }
                     })
@@ -577,20 +577,24 @@ pub fn list_tools_json() -> &'static [Value] {
         }),
         json!({
             "name": "lean_prove",
-            "description": "Built-in Pure-Rust Lean 4 Dependent Type Theory Kernel & Interactive Tactic Proof Assistant (inspired by Lean 4 / Mathlib / Pantograph). Supports: (1) `check_script`: verify full Lean 4 scripts (`def`, `axiom`, `theorem`/`lemma`/`example` with direct Curry-Howard proof terms OR `:= by ...` tactic proofs, `#check`, `#eval`, `#print`); (2) Interactive step-by-step Proof REPL (`start_proof`, `apply_tactic`, `undo_tactic`, `proof_state`) with Lean 4 Infoview goal state and 22 tactics (`intro`/`intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor`, `left`, `right`, `cases`, `induction`, `have`, `use`, `rw`, `simp`, `ring`, `linarith`, `omega`, `nlinarith`/`positivity`, `tauto`/`decide`, `bv_decide`, `contradiction`, `exfalso`, `symm`, `trans`, `sorry`); (3) `export_lean4`: export verified proofs as clean `.lean` source; (4) `check_term`, `eval_term`, `list_theorems`, `reset_env`, and optional `run_external_lean` bridge.",
+            "description": "Built-in Pure-Rust Lean 4 Dependent Type Theory Kernel & Interactive Tactic Proof Assistant (inspired by Lean 4 / Mathlib / Pantograph). Supports: (1) `check_script`: verify Lean 4 scripts (`def`, `abbrev`, `axiom`, `inductive`, `structure` with ι-reduction projections, `Prod`/`Sum`/`Option`/`List`, `if-then-else`, `%`, `⟨a, b⟩`, `theorem`/`lemma`/`example` with proof terms or `:= by ...` tactics, `#check`, `#eval`, `#reduce`, `#print axioms`); (2) Interactive Proof REPL (`start_proof`, `apply_tactic`, `undo_tactic`, `proof_state`) with 37 tactics (`intro`/`intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor`, `left`, `right`, `cases`, `induction`, `have`, `use`, `rw`, `simp`, `ring`, `ring_nf`, `linarith`, `omega`, `nlinarith`/`positivity`, `tauto`/`decide`, `bv_decide`, `norm_num`, `field_simp`, `push_neg`, `by_contra`, `obtain`/`rcases`, `congr`, `cc`, `split_ifs`, `specialize`, `revert`, `clear`, `calc`, `exact?`/`apply?`, `aesop`/`auto`, `contradiction`, `exfalso`, `symm`, `trans`, `sorry`); (3) `auto_prove`, `search_lemmas`, `verify_axioms`, `batch_check`, `export_lean4`, `check_term`, `eval_term`, `list_theorems`, `reset_env`, `run_external_lean`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "operation": {
                         "type": "string",
-                        "enum": ["check_script", "start_proof", "apply_tactic", "undo_tactic", "proof_state", "export_lean4", "check_term", "eval_term", "list_theorems", "reset_env", "run_external_lean"]
+                        "enum": ["check_script", "start_proof", "apply_tactic", "undo_tactic", "proof_state", "export_lean4", "check_term", "eval_term", "auto_prove", "search_lemmas", "verify_axioms", "batch_check", "list_theorems", "reset_env", "run_external_lean"]
                     },
-                    "script": { "type": "string", "description": "Lean 4 script for check_script (supports Unicode ∀ ∃ → ∧ ∨ ¬ ↔ and ASCII)." },
+                    "script": { "type": "string", "description": "Lean 4 script for check_script (supports Unicode ∀ ∃ → ∧ ∨ ¬ ↔ ⟨ ⟩ and ASCII)." },
                     "code": { "type": "string", "description": "Lean 4 source code for run_external_lean." },
                     "persist": { "type": "boolean", "description": "Persist verified defs/theorems into global Lean env (default: false)." },
                     "proof_session": { "type": "string", "description": "Named interactive proof session (default: 'default')." },
-                    "name": { "type": "string", "description": "Theorem name for start_proof." },
-                    "goal": { "type": "string", "description": "Lean 4 target proposition for start_proof e.g. '∀ (P Q : Prop), P ∧ Q → Q ∧ P'." },
+                    "name": { "type": "string", "description": "Theorem/declaration name for start_proof or verify_axioms." },
+                    "goal": { "type": "string", "description": "Lean 4 target proposition for start_proof/auto_prove/search_lemmas." },
+                    "query": { "type": "string", "description": "Search query for search_lemmas." },
+                    "limit": { "type": "integer", "description": "Max lemma hits for search_lemmas." },
+                    "max_depth": { "type": "integer", "description": "Max recursion depth (1..=6) for auto_prove." },
+                    "items": { "type": "array", "description": "List of { id?, script? | goal? } items for batch_check." },
                     "hypotheses": { "type": "array", "description": "Optional initial hypotheses [{\"name\":\"h\",\"type\":\"x + y <= 10\"}]." },
                     "tactic": { "type": "string", "description": "Single tactic or ';'-separated tactics for apply_tactic." },
                     "tactics": { "type": "array", "items": { "type": "string" }, "description": "Ordered tactics list for apply_tactic." },
@@ -1092,6 +1096,47 @@ pub fn list_tools_json() -> &'static [Value] {
                         "match_score": { "type": "integer" }, "mismatch_penalty": { "type": "integer" }, "gap_penalty": { "type": "integer" }
                     })
                 ]),
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "math_verify",
+            "description": "Dedicated Mathematical Claim & Derivation Verification Engine (36th tool): (1) `verify_equivalence`: exact CAS/trig/log/power proof + deterministic domain counterexample falsification; (2) `verify_integral`: indefinite derivative verification & definite symbolic+Gauss-Kronrod quadrature cross-check; (3) `verify_ode`: symbolic substitution of y, y', y'' into ODE + initial conditions check; (4) `verify_eigen`: exact symbolic/rational check of A*v = λ*v (v ≠ 0); (5) `verify_calc_chain`: mixed equality/inequality chain auditor (`=`, `<=`, `<`, `>=`, `>`); (6) `smt_euf`: Congruence Closure prover for uninterpreted functions; (7) `lean_auto_prove`: bounded recursive Lean 4 automated theorem prover.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["verify_equivalence", "verify_integral", "verify_ode", "verify_eigen", "verify_calc_chain", "smt_euf", "lean_auto_prove"]
+                    },
+                    "lhs": { "type": "string" },
+                    "rhs": { "type": "string" },
+                    "domain": { "type": "string", "enum": ["real", "positive", "integer"] },
+                    "variables": { "type": "array", "items": { "type": "string" } },
+                    "integrand": { "type": "string" },
+                    "antiderivative": { "type": "string" },
+                    "variable": { "type": "string" },
+                    "lower": { "type": ["number", "string"] },
+                    "upper": { "type": ["number", "string"] },
+                    "claimed_value": { "type": ["number", "string"] },
+                    "ode": { "type": "string" },
+                    "solution": { "type": "string" },
+                    "function": { "type": "string" },
+                    "initial_conditions": { "type": "array", "description": "[{\"x\":0,\"y\":1,\"yp\":0}]" },
+                    "matrix": { "type": "array" },
+                    "eigenvalue": { "type": ["number", "string"] },
+                    "eigenvector": { "type": "array" },
+                    "steps": { "type": "array" },
+                    "chain": { "type": "array" },
+                    "assumptions": { "type": "array", "items": { "type": "string" } },
+                    "theorem": { "type": "string" },
+                    "formula": { "type": "string" },
+                    "prove": { "type": "boolean" },
+                    "goal": { "type": "string" },
+                    "hypotheses": { "type": "array" },
+                    "name": { "type": "string" },
+                    "max_depth": { "type": "integer" }
+                },
                 "required": ["operation"]
             }
         }),
