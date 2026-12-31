@@ -8,7 +8,7 @@
  * 4. `qm_batch` 3-step stateful pipeline (`cache_hits === 0`, result "50")
  * 5. `qm_call` 64-bit `x*(y+z)==x*y+x*z` `timeout_ms: 50` -> UNKNOWN / reason="timeout"
  * 6. `qm_call` 32-bit `(x&y)+(x|y)==x+y` `max_conflicts: 1` -> UNKNOWN / reason="conflict_limit"
- * 7. `qm_status` with `bench: true` (respawns === 0, toolCount === 36)
+ * 7. `qm_status` with `bench: true` (respawns === 0, toolCount === 40)
  * 8. Graceful exit on `stdin.end()` within 2s (no orphan child)
  */
 
@@ -193,11 +193,41 @@ async function main() {
     assert.equal(ap.result.status, 'QED')
     console.log(`OK   qm_call math_verify.verify_ode=${mv.result.status}, lean_prove.auto_prove=${ap.result.status}`)
 
+    // 6c. qm_call AI tools (37-40): deep_learning_math & nn_verify
+    const dl = (
+      await callTool('qm_call', {
+        tool: 'deep_learning_math',
+        operation: 'attention_transformer',
+        args: { sub_op: 'rope', x: [1.0, 2.0, 3.0, 4.0], position: 5 },
+      })
+    ).data
+    assert.equal(dl.ok, true, JSON.stringify(dl))
+    assert.ok(dl.result.norm_error < 1e-12)
+
+    const nv = (
+      await callTool('qm_call', {
+        tool: 'nn_verify',
+        operation: 'exact_relu_smt',
+        args: {
+          layers: [
+            { weights: [[1.0, 1.0], [-1.0, 1.0]], biases: [0.5, 0.5], activation: 'relu' },
+            { weights: [[2.0, 1.0], [-1.0, -1.0]], biases: [1.0, -2.0], activation: 'linear' },
+          ],
+          center: [0.5, 0.5],
+          epsilon: 0.2,
+          true_label: 0,
+        },
+      })
+    ).data
+    assert.equal(nv.ok, true, JSON.stringify(nv))
+    assert.equal(nv.result.status, 'SAFE_PROVED')
+    console.log(`OK   qm_call deep_learning_math.rope norm_err=${dl.result.norm_error.toExponential(1)}, nn_verify.exact_relu_smt=${nv.result.status}`)
+
     // 7. qm_status with live bench
     const st = (await callTool('qm_status', { bench: true })).data
     assert.equal(st.ok, true)
     assert.equal(st.stats.respawns, 0, `unexpected respawns: ${st.stats.respawns}`)
-    assert.equal(st.stats.toolCount, 36, `expected 36 tools, got ${st.stats.toolCount}`)
+    assert.equal(st.stats.toolCount, 40, `expected 40 tools, got ${st.stats.toolCount}`)
     console.log(
       `OK   qm_status (alive=${st.stats.alive}, respawns=${st.stats.respawns}, tools=${st.stats.toolCount}, p50=${st.stats.p50WallMs} ms, avgEngine=${st.stats.avgEngineMs} ms, cacheHitRate=${st.stats.cacheHitRate}%)`,
     )

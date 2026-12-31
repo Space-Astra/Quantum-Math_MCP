@@ -245,14 +245,22 @@ fn write_stdio_json(stdout: &Arc<Mutex<io::Stdout>>, value: &Value) {
 }
 
 fn run_stdio_server(kernel: Arc<QuantumMathKernel>) {
-    const WORKER_COUNT: usize = 4;
+    let worker_count: usize = std::env::var("QMATH_WORKERS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+        })
+        .clamp(4, 16);
 
     let stdout = Arc::new(Mutex::new(io::stdout()));
     let (tx, rx) = mpsc::channel::<Value>();
     let rx = Arc::new(Mutex::new(rx));
 
-    let mut workers = Vec::with_capacity(WORKER_COUNT);
-    for _ in 0..WORKER_COUNT {
+    let mut workers = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
         let k = Arc::clone(&kernel);
         let out = Arc::clone(&stdout);
         let rx_clone = Arc::clone(&rx);

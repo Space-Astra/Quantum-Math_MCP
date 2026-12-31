@@ -1,16 +1,16 @@
 ---
 name: quantummath-fast
 description: >-
-  Use this skill when calling QuantumMath-MCP (36 pure-Rust math, CAS, symbolic matrix, ODE/PDE,
-  formal verification, `math_verify`, Lean 4, and cross-domain engines) through the `quantummath-fast`
+  Use this skill when calling QuantumMath-MCP (40 pure-Rust math, CAS, symbolic matrix, ODE/PDE,
+  formal verification, `math_verify`, Lean 4, AI/DL/RL/Causal/NN-Verify, and cross-domain engines) through the `quantummath-fast`
   Antigravity MCP proxy plugin (`qm_eval`, `qm_batch`, `qm_call`, `qm_status`).
 ---
 
 # QuantumMath Fast Skill (Antigravity)
 
-This skill pairs with the `quantummath-fast` plugin, which collapses **36 lazy MCP tool schemas**
+This skill pairs with the `quantummath-fast` plugin, which collapses **40 lazy MCP tool schemas**
 into **4 ultra-compact tools** backed by a persistent warm `quantummath-mcp.exe` process,
-4-worker Rust pool multiplexing, LRU caching, and payload compaction.
+adaptive multi-core Rust pool multiplexing, LRU caching, and payload compaction.
 
 ## 1. Routing Table (`call_mcp_tool` with `ServerName="quantummath-fast_quantummath-fast"`)
 
@@ -19,7 +19,7 @@ into **4 ultra-compact tools** backed by a persistent warm `quantummath-mcp.exe`
 | Single Wolfram / CAS / LaTeX expression | `qm_eval` | `pods: false` + `compact: true` + LRU cache (< 0.05 ms hit) |
 | 2+ independent calculations or proofs | `qm_batch(mode="parallel")` | 1 round-trip multiplexed into the 4-worker Rust pool |
 | Multi-step stateful derivation | `qm_batch(mode="pipeline", session="...")` | Named session, ordered execution, cache automatically skipped |
-| Any of the 36 specialized domain engines (incl. `math_verify`) | `qm_call(tool, operation, args)` | Direct dispatch without reading lazy schemas |
+| Any of the 40 specialized domain engines (incl. `math_verify`, `deep_learning_math`, `rl_control_ai`, `bayesian_causal_ai`, `nn_verify`) | `qm_call(tool, operation, args)` | Direct dispatch without reading lazy schemas |
 | Plot requiring inline PNG output | `qm_call(tool="math_plot", ..., include_image=true)` | Forwards raw MCP `image` content block only when requested |
 | Health check, latency metrics, live bench, cache reset | `qm_status` | `{ "bench"?: true, "clear_cache"?: true }` |
 
@@ -41,5 +41,5 @@ into **4 ultra-compact tools** backed by a persistent warm `quantummath-mcp.exe`
 
 Load only what you need:
 
-- [references/tools-cheatsheet.md](references/tools-cheatsheet.md) — Compact `operation` & argument reference for all 36 engines (including `math_verify`, `smt_euf`, `calc` chains, and 37 Lean 4 tactics + `auto_prove`).
+- [references/tools-cheatsheet.md](references/tools-cheatsheet.md) — Compact `operation` & argument reference for all 40 engines (including `math_verify`, `smt_euf`, `calc` chains, 37 Lean 4 tactics + `auto_prove`, and AI tools 37–40).
 - [references/fast-recipes.md](references/fast-recipes.md) — Ready-to-use `call_mcp_tool` payloads for `qm_batch`, bounded `smt_bv`, `math_plot` PNG forwarding, and `qm_status`.

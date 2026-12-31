@@ -941,6 +941,72 @@ fn eval_wolfram_call(
             })
         }
 
+        // ---- AI / Deep Learning / RL / Optimal Transport Shortcuts ----
+        "Softmax" => {
+            let WExpr::List(items) = need(0)? else {
+                return Err(MathError::Parse("Softmax expects a list {z1, z2, ...}.".into()));
+            };
+            let xs: Vec<f64> = items
+                .iter()
+                .map(|w| wexpr_to_cas(w, session)?.eval_f64(&HashMap::new()))
+                .collect::<MathResult<_>>()?;
+            let probs = crate::engines::deep_learning::softmax_slice(&xs);
+            let res = json!({ "activation": "softmax", "output": probs });
+            Ok(EvalResult::Structured {
+                summary: format!("{:?}", res["output"]),
+                data: res.clone(),
+                pods: vec![Pod::new("Softmax", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+        "GELU" => {
+            let x = wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?;
+            Ok(EvalResult::Symbolic(Expr::float(crate::engines::deep_learning::gelu_exact(x))))
+        }
+        "SiLU" | "Swish" => {
+            let x = wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?;
+            Ok(EvalResult::Symbolic(Expr::float(crate::engines::deep_learning::silu_val(x))))
+        }
+        "PassAtK" => {
+            let n = wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?.round() as u64;
+            let c = wexpr_to_cas(need(1)?, session)?.eval_f64(&HashMap::new())?.round() as u64;
+            let k = wexpr_to_cas(need(2)?, session)?.eval_f64(&HashMap::new())?.round() as u64;
+            Ok(EvalResult::Symbolic(Expr::float(crate::engines::rl_ai::pass_at_k_exact(n, c.min(n), k))))
+        }
+        "ChinchillaLoss" => {
+            let n = wexpr_to_cas(need(0)?, session)?.eval_f64(&HashMap::new())?;
+            let d = wexpr_to_cas(need(1)?, session)?.eval_f64(&HashMap::new())?;
+            let res = crate::engines::deep_learning::dispatch_deep_learning(
+                "llm_scaling_memory",
+                &json!({ "sub_op": "chinchilla", "params": n, "tokens": d }),
+            )?;
+            let loss = res["predicted_loss"].as_f64().unwrap_or(f64::NAN);
+            Ok(EvalResult::Symbolic(Expr::float(loss)))
+        }
+        "Wasserstein1D" => {
+            let (WExpr::List(u_items), WExpr::List(v_items)) = (need(0)?, need(1)?) else {
+                return Err(MathError::Parse("Wasserstein1D expects two lists {u...}, {v...}.".into()));
+            };
+            let u: Vec<f64> = u_items
+                .iter()
+                .map(|w| wexpr_to_cas(w, session)?.eval_f64(&HashMap::new()))
+                .collect::<MathResult<_>>()?;
+            let v: Vec<f64> = v_items
+                .iter()
+                .map(|w| wexpr_to_cas(w, session)?.eval_f64(&HashMap::new()))
+                .collect::<MathResult<_>>()?;
+            let (w1, w2) = crate::engines::bayesian_causal::wasserstein_1d_exact(&u, &v, None, None)?;
+            let res = json!({ "wasserstein_1": w1, "wasserstein_2": w2 });
+            Ok(EvalResult::Structured {
+                summary: format_f64_clean(w1),
+                data: res.clone(),
+                pods: vec![Pod::new("1D Wasserstein Distance", res)],
+                latex: None,
+                wolfram: None,
+            })
+        }
+
         // ---- Deeper CAS & Functional Wolfram Built-ins ----
         "FullSimplify" => {
             let e = wexpr_to_cas(need(0)?, session)?;

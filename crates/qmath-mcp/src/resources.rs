@@ -52,6 +52,12 @@ pub fn list_resources_json() -> &'static [Value] {
                 "description": "Quick reference for the 8 cross-domain engines: financial_actuarial, crypto_lattice, stochastic_processes, ml_math, operations_research, computational_geometry, physics_engineering, and bio_chem_math.",
                 "mimeType": "text/markdown"
             }),
+            json!({
+                "uri": "qmath://guide/ai-ml-verification",
+                "name": "QuantumMath AI, Deep Learning, RL, Causal & NN Verification Guide",
+                "description": "Quick reference for the 4 AI engines (deep_learning_math, rl_control_ai, bayesian_causal_ai, nn_verify) plus ml_math and math_verify (40 tools total).",
+                "mimeType": "text/markdown"
+            }),
         ]
     })
 }
@@ -141,6 +147,13 @@ pub fn read_resource(kernel: &QuantumMathKernel, uri: &str) -> Result<Value, Str
                 "text": CROSS_DOMAIN_GUIDE_MD
             }]
         })),
+        "qmath://guide/ai-ml-verification" => Ok(json!({
+            "contents": [{
+                "uri": uri,
+                "mimeType": "text/markdown",
+                "text": AI_ML_GUIDE_MD
+            }]
+        })),
         other => Err(format!("Unknown resource URI '{other}'.")),
     }
 }
@@ -221,4 +234,17 @@ const CROSS_DOMAIN_GUIDE_MD: &str = r#"# QuantumMath Cross-Domain Math Tools Gui
 6. **`computational_geometry`**: `delaunay_voronoi`, `closest_farthest_pair` (+ min enclosing circle), `polygon_ops` (ear-clip/Sutherland-Hodgman/Minkowski), `bezier_bspline`, `mesh_topology` (Euler χ/genus/area/volume).
 7. **`physics_engineering`**: `special_relativity`, `orbital_mechanics` (Kepler/Hohmann/elements), `em_optics` (Snell/Fresnel/ABCD/RLC/VSWR), `thermo_fluids` (VdW/Planck/Colebrook/shock), `structural_mechanics` (stress tensor/Euler-Bernoulli beam).
 8. **`bio_chem_math`**: `stoichiometry_balance` (exact BigRational nullspace + molar masses), `chemical_kinetics_eq` (Arrhenius/Michaelis-Menten/pH/Nernst), `epidemiology_sir` (SIR/SEIR/SIS), `population_genetics` (Hardy-Weinberg/Leslie), `sequence_alignment` (NW/SW).
+"#;
+
+const AI_ML_GUIDE_MD: &str = r#"# QuantumMath AI, Deep Learning, RL, Causal & NN Verification Guide (Tools 37–40)
+
+1. **`deep_learning_math`**:
+   - `attention_transformer`: Scaled Dot-Product / Multi-Head Attention (+ causal mask, temperature, entropy, exact `dQ/dK/dV`) & `rope`.
+   - `activations_norms_losses`: `relu`, `leaky_relu`, `gelu`, `silu`, `swiglu`, `sigmoid`, `tanh`, `softplus`, `softmax` (+ Jacobian), `log_softmax`; `layernorm`/`rmsnorm`/`batchnorm` (+ `dx`); `cross_entropy`, `kl_loss`, `mse`, `huber`, `focal`, `infonce`, `dpo_loss`.
+   - `llm_scaling_memory`: Transformer/GQA/SwiGLU/MoE params, FLOPs, GPU-hours, VRAM/ZeRO & KV-cache, Chinchilla scaling law (`N*, D*`), LoRA/QLoRA sizing.
+   - `autograd_verify`: Symbolic gradient & Hessian gradcheck, curvature, condition number, SGD/Momentum/Adam/AdamW/Lion trajectory simulation.
+   - `quantization_numerics`: `int8_sym`, `int8_asym`, `int4_group`, `bf16`, `fp16`, `fp8_e4m3`, `fp8_e5m2` SQNR (dB) & clipping analysis.
+2. **`rl_control_ai`**: `mdp_solve` (Policy/Value Iteration), `bandit_allocate` (UCB1/KL-UCB/Thompson/EXP3), `policy_gradient_rlhf` (GAE/PPO/GRPO), `mcts_ucb` (UCT/PUCT), `calibration_eval_ai` (Pass@k, ECE/Brier/Temp Scaling, McNemar+Wilson, Bradley-Terry Elo).
+3. **`bayesian_causal_ai`**: `gaussian_process` (Cholesky GP + EI/PI/UCB), `causal_dag` (d-separation, minimal Pearl Backdoor, Linear SEM), `conjugate_vi_mcmc` (exact conjugate posteriors + MH-MCMC), `optimal_transport` (1D Wasserstein W1/W2 & Sinkhorn OT).
+4. **`nn_verify`**: `ibp_crown_bounds` (IBP + tighter backward CROWN + PGD falsifier), `lipschitz_spectral` (SVD spectral norm & L2 radius), `exact_relu_smt` (complete exact ReLU MLP QF_LRA SMT verifier), `fairness_privacy_dp` (Balle-Wang Gaussian DP, DP-SGD RDP accountant & group fairness audit).
 "#;

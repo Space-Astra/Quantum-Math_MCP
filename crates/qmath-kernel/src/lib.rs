@@ -38,11 +38,11 @@ use crate::cas::solve::{
     solve_linear_diophantine, solve_system,
 };
 use crate::engines::{
-    abstract_algebra, bio_chem_math, calculus_num, computational_geometry, crypto_lattice,
-    financial_actuarial, game_information, geometry, graphs, linalg, logic, ml_math,
-    number_theory, operations_research, optimization, pde_dynamical, physics_engineering,
-    plotting, precision, quantum, signal_control, stats, stochastic_processes, tensor_diffgeom,
-    units,
+    abstract_algebra, bayesian_causal, bio_chem_math, calculus_num, computational_geometry,
+    crypto_lattice, deep_learning, financial_actuarial, game_information, geometry, graphs, linalg,
+    logic, ml_math, nn_verify, number_theory, operations_research, optimization, pde_dynamical,
+    physics_engineering, plotting, precision, quantum, rl_ai, signal_control, stats,
+    stochastic_processes, tensor_diffgeom, units,
 };
 use crate::response::KernelResponse;
 use crate::safety::{MathError, MathResult};
@@ -78,7 +78,7 @@ impl QuantumMathKernel {
         Ok(self.sessions.with_session(session_name, |s| s.apply_env(&parsed)))
     }
 
-    /// Unified tool dispatcher: routes all 36 QuantumMath MCP tools to the Rust kernel!
+    /// Unified tool dispatcher: routes all 40 QuantumMath MCP tools to the Rust kernel!
     pub fn dispatch(&self, tool: &str, args: &Value) -> KernelResponse {
         let start = Instant::now();
         let default_timeout_ms = *DEFAULT_TOOL_TIMEOUT_MS.get_or_init(|| {
@@ -154,6 +154,10 @@ impl QuantumMathKernel {
             "computational_geometry" => self.wrap_engine("computational_geometry", args, start, computational_geometry::dispatch_comp_geom),
             "physics_engineering" => self.wrap_engine("physics_engineering", args, start, physics_engineering::dispatch_physics_eng),
             "bio_chem_math" => self.wrap_engine("bio_chem_math", args, start, bio_chem_math::dispatch_bio_chem),
+            "deep_learning_math" => self.wrap_engine("deep_learning_math", args, start, deep_learning::dispatch_deep_learning),
+            "rl_control_ai" => self.wrap_engine("rl_control_ai", args, start, rl_ai::dispatch_rl_ai),
+            "bayesian_causal_ai" => self.wrap_engine("bayesian_causal_ai", args, start, bayesian_causal::dispatch_bayesian_causal),
+            "nn_verify" => self.wrap_engine("nn_verify", args, start, nn_verify::dispatch_nn_verify),
             other => Err(MathError::Unsupported(format!("Unknown tool '{other}'."))),
         };
 

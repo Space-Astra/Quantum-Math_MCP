@@ -1,12 +1,12 @@
 ---
 name: quantummath-fast
 description: >-
-  当在 DeepSeek Harness 中需要高速、低 Token 调用 QuantumMath-MCP（35 个纯 Rust 数学/形式化验证/Lean 4/跨学科工具）时使用本技能，配合 `dsh-quantummath-fast` 插件的 `qm_eval`、`qm_batch`、`qm_call` 与 LRU 缓存。
+  当在 DeepSeek Harness 中需要高速、低 Token 调用 QuantumMath-MCP（40 个纯 Rust 数学/形式化验证/Lean 4/AI·DL·RL·因果·NN验证/跨学科工具）时使用本技能，配合 `dsh-quantummath-fast` 插件的 `qm_eval`、`qm_batch`、`qm_call` 与 LRU 缓存。
 ---
 
 # QuantumMath Fast 调用技能（`dsh-quantummath-fast`）
 
-本技能配合 `dsh-quantummath-fast` 插件，将 **35 个延迟加载的 MCP Schema（~12k tokens）** 收敛为 **3 个常驻极简原生工具（~500 tokens）**，通过**热常驻 stdio 进程 + 4 线程并发复用 + 纯调用 LRU 缓存 + `compact` 输出裁剪**把日常端到端延迟压到 **0.5–2 ms（缓存命中 < 0.05 ms）**。
+本技能配合 `dsh-quantummath-fast` 插件，将 **40 个延迟加载的 MCP Schema** 收敛为 **3 个常驻极简原生工具（~500 tokens）**，通过**热常驻 stdio 进程 + 自适应多核并发池复用 + 纯调用 LRU 缓存 + `compact` 输出裁剪**把日常端到端延迟压到 **0.5–2 ms（缓存命中 < 0.05 ms）**。
 
 ## 1. 极速路由决策表
 
@@ -15,7 +15,7 @@ description: >-
 | 单条 Wolfram / LaTeX / 标准数学求值 | `qm_eval` | 默认 `pods: false` 省 ~65% Token，自动走 LRU 缓存 |
 | 2 个以上**互相独立**的计算/证明 | `qm_batch(mode="parallel")` | **1 轮 LLM 往返**并发打进 4-worker Rust 池，省去多轮思考等待 |
 | 多步**有状态推导**（定义变量 → 复用 → 求解） | `qm_batch(mode="pipeline", session="...")` | 共享命名会话，顺序执行且跳过缓存避免脏读 |
-| 调用任意 35 个领域工具 | `qm_call(tool, operation, args)` | 直达目标引擎，免去 `tool_search` |
+| 调用任意 40 个领域工具（含 AI 工具 37–40） | `qm_call(tool, operation, args)` | 直达目标引擎，免去 `tool_search` |
 | 需要**内联 PNG 图片**返回给视觉模型 | 直接调用原生 MCP `math_plot` | `qm_call` 会返回 `has_image: true` 提示，不把 base64 塞进文本 Token |
 | 用户只想直接算一眼/看服务健康度 | 斜杠命令 `/qm`、`/qm-status`、`/qm-bench` | **0 LLM Token** |
 
@@ -39,5 +39,5 @@ description: >-
 
 | 何时读取 | 手册 | 内容 |
 | :--- | :--- | :--- |
-| 忘记 35 个工具的 `operation` 或关键入参名 | [references/tools-cheatsheet.md](references/tools-cheatsheet.md) | 全部 35 个工具按领域分组的极简入参速查 |
+| 忘记 40 个工具的 `operation` 或关键入参名 | [references/tools-cheatsheet.md](references/tools-cheatsheet.md) | 全部 40 个工具按领域分组的极简入参速查（含 AI 工具 37–40） |
 | 编写 `qm_batch` 并行/流水线组合调用 | [references/fast-recipes.md](references/fast-recipes.md) | 常用符号推导、形式化验证、金融/化学/物理批量 JSON 模板 |

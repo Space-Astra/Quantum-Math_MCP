@@ -1140,6 +1140,124 @@ pub fn list_tools_json() -> &'static [Value] {
                 "required": ["operation"]
             }
         }),
+        json!({
+            "name": "deep_learning_math",
+            "description": "Deep Learning, Transformer & LLM Mathematics Engine (Tool 37): (1) `attention_transformer`: Scaled Dot-Product / Multi-Head Attention with causal mask, temperature, entropy, analytical backward (dQ, dK, dV) & exact RoPE embedding; (2) `activations_norms_losses`: relu/leaky_relu/gelu/silu/swiglu/sigmoid/tanh/softplus/softmax/log_softmax (+ derivatives/Jacobian), layernorm/rmsnorm/batchnorm (+ dx), cross_entropy/kl_loss/mse/huber/focal/infonce/dpo_loss; (3) `llm_scaling_memory`: Transformer/GQA/SwiGLU/MoE param count, FLOPs, GPU-hours, VRAM/ZeRO & KV-cache, Chinchilla scaling law & compute-optimal N*/D*, LoRA/QLoRA sizing; (4) `autograd_verify`: symbolic gradient/Hessian gradcheck, curvature, condition number & SGD/Momentum/Adam/AdamW/Lion trajectory; (5) `quantization_numerics`: int8_sym/int8_asym/int4_group/bf16/fp16/fp8_e4m3/fp8_e5m2 SQNR & error analysis.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(&[
+                    json!({
+                        "operation": { "type": "string", "enum": ["attention_transformer", "activations_norms_losses", "llm_scaling_memory", "autograd_verify", "quantization_numerics"] },
+                        "sub_op": { "type": "string" },
+                        "q": { "type": "array" }, "k": { "type": "array" }, "v": { "type": "array" }, "d_out": { "type": "array" },
+                        "causal_mask": { "type": "boolean" }, "temperature": { "type": "number" }, "num_heads": { "type": "integer" },
+                        "x": { "type": "array" }, "values": { "type": "array" }, "gate": { "type": "array" },
+                        "position": { "type": "number" }, "base": { "type": "number" }, "scale": { "type": "number" }
+                    }),
+                    json!({
+                        "activation": { "type": "string" }, "norm": { "type": "string" }, "loss": { "type": "string" },
+                        "alpha": { "type": "number" }, "eps": { "type": "number" }, "gamma": { "type": "array" }, "beta": { "description": "beta vector for norm or scalar for DPO/loss." }, "dy": { "type": "array" },
+                        "logits": { "type": "array" }, "target": { "type": "integer" }, "targets": { "type": "array" },
+                        "predictions": { "type": "array" }, "probs": { "type": "array" }, "p": { "type": "array" }, "q_dist": { "type": "array" },
+                        "sim_matrix": { "type": "array" }, "delta": { "type": "number" },
+                        "pi_chosen": { "type": "number" }, "pi_rejected": { "type": "number" }, "ref_chosen": { "type": "number" }, "ref_rejected": { "type": "number" }
+                    }),
+                    json!({
+                        "vocab_size": { "type": "integer" }, "d_model": { "type": "integer" }, "d_out": { "type": "integer" },
+                        "n_layers": { "type": "integer" }, "n_heads": { "type": "integer" }, "n_kv_heads": { "type": "integer" },
+                        "d_ff": { "type": "integer" }, "swiglu": { "type": "boolean" }, "n_experts": { "type": "integer" }, "top_k": { "type": "integer" },
+                        "tie_embeddings": { "type": "boolean" }, "precision_bytes": { "type": "number" }, "zero_stage": { "type": "integer" },
+                        "batch_size": { "type": "number" }, "seq_len": { "type": "number" }, "activation_checkpointing": { "type": "boolean" },
+                        "num_gpus": { "type": "number" }, "gpu_tflops": { "type": "number" }, "mfu": { "type": "number" }
+                    }),
+                    json!({
+                        "params": { "type": "number" }, "tokens": { "type": "number" }, "flop_budget": { "type": "number" },
+                        "rank": { "type": "integer" }, "target_modules_per_layer": { "type": "integer" }, "base_params": { "type": "number" },
+                        "expression": { "type": "string" }, "variables": { "type": "array", "items": { "type": "string" } }, "point": { "type": "array", "items": { "type": "number" } },
+                        "optimizer": { "type": "string", "enum": ["sgd", "momentum", "adam", "adamw", "lion"] },
+                        "lr": { "type": "number" }, "steps": { "type": "integer" }, "weight_decay": { "type": "number" }, "warmup_steps": { "type": "integer" }, "cosine_decay": { "type": "boolean" },
+                        "format": { "type": "string", "enum": ["int8_sym", "int8_asym", "int4_group", "bf16", "fp16", "fp8_e4m3", "fp8_e5m2"] }, "group_size": { "type": "integer" }
+                    })
+                ]),
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "rl_control_ai",
+            "description": "Reinforcement Learning, RLHF & AI Evaluation Mathematics Engine (Tool 38): (1) `mdp_solve`: exact tabular Policy Iteration & Value Iteration; (2) `bandit_allocate`: UCB1, KL-UCB, Thompson Sampling & EXP3; (3) `policy_gradient_rlhf`: exact GAE(λ), PPO clipped surrogate & GRPO (group-normalized + Schulman unbiased KL); (4) `mcts_ucb`: UCT & AlphaZero PUCT scores + visit policy entropy; (5) `calibration_eval_ai`: exact unbiased Pass@k, ECE/MCE/Brier/NLL + Temperature Scaling T*, McNemar's exact binomial test + Wilson 95% CI, and Bradley-Terry / Chatbot Arena Elo MLE.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(&[
+                    json!({
+                        "operation": { "type": "string", "enum": ["mdp_solve", "bandit_allocate", "policy_gradient_rlhf", "mcts_ucb", "calibration_eval_ai"] },
+                        "sub_op": { "type": "string" },
+                        "n_states": { "type": "integer" }, "n_actions": { "type": "integer" },
+                        "transitions": { "type": "array" }, "rewards": { "type": "array" },
+                        "gamma": { "type": "number" }, "method": { "type": "string", "enum": ["policy_iteration", "value_iteration"] },
+                        "counts": { "type": "array", "items": { "type": "number" } }, "successes": { "type": "array", "items": { "type": "number" } },
+                        "algorithm": { "type": "string", "enum": ["ucb1", "kl_ucb", "thompson", "exp3"] }, "c": { "type": "number" }, "c_puct": { "type": "number" }, "eta": { "type": "number" }
+                    }),
+                    json!({
+                        "values": { "type": "array", "items": { "type": "number" } }, "dones": { "type": "array" }, "next_value": { "type": "number" }, "lambda": { "type": "number" },
+                        "log_probs": { "type": "array", "items": { "type": "number" } }, "old_log_probs": { "type": "array", "items": { "type": "number" } }, "ref_log_probs": { "type": "array", "items": { "type": "number" } },
+                        "advantages": { "type": "array", "items": { "type": "number" } }, "clip_eps": { "type": "number" }, "kl_beta": { "type": "number" },
+                        "q_values": { "type": "array", "items": { "type": "number" } }, "visits": { "type": "array", "items": { "type": "number" } }, "priors": { "type": "array", "items": { "type": "number" } }, "parent_visits": { "type": "number" }, "temperature": { "type": "number" }
+                    }),
+                    json!({
+                        "n": { "type": "integer" }, "k": { "type": "integer" }, "problems": { "type": "array" }, "k_values": { "type": "array", "items": { "type": "integer" } },
+                        "logits": { "type": "array" }, "probs": { "type": "array", "items": { "type": "number" } }, "labels": { "type": "array", "items": { "type": "integer" } }, "n_bins": { "type": "integer" },
+                        "a": { "type": "integer" }, "b": { "type": "integer" }, "d": { "type": "integer" },
+                        "win_matrix": { "type": "array" }, "models": { "type": "array", "items": { "type": "string" } }, "base_elo": { "type": "number" }
+                    })
+                ]),
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "bayesian_causal_ai",
+            "description": "Bayesian Inference, Gaussian Processes, Causal DAGs & Optimal Transport Engine (Tool 39): (1) `gaussian_process`: exact Cholesky GP regression (rbf/matern32/matern52/linear), log marginal likelihood & BO acquisitions (EI/PI/UCB); (2) `causal_dag`: topological sort/cycle check, Bayes-Ball d-separation, minimal Pearl Backdoor adjustment sets & Linear SEM exact total effects; (3) `conjugate_vi_mcmc`: beta_binomial/normal_normal/gamma_poisson/dirichlet_multinomial exact posteriors + deterministic Metropolis-Hastings MCMC with ESS; (4) `optimal_transport`: exact 1D Wasserstein W1/W2 & log-domain Sinkhorn-Knopp Entropic OT + Sinkhorn divergence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(&[
+                    json!({
+                        "operation": { "type": "string", "enum": ["gaussian_process", "causal_dag", "conjugate_vi_mcmc", "optimal_transport"] },
+                        "sub_op": { "type": "string" },
+                        "x_train": { "type": "array" }, "y_train": { "type": "array", "items": { "type": "number" } }, "x_test": { "type": "array" },
+                        "kernel": { "type": "string", "enum": ["rbf", "matern32", "matern52", "linear"] },
+                        "length_scale": { "type": "number" }, "signal_var": { "type": "number" }, "noise_var": { "type": "number" }, "kappa": { "type": "number" },
+                        "nodes": { "type": "array", "items": { "type": "string" } }, "edges": { "type": "array" },
+                        "x": {}, "y": {}, "z": {}, "treatment": { "type": "string" }, "outcome": { "type": "string" }, "weight_matrix": { "type": "array" }
+                    }),
+                    json!({
+                        "alpha": { "description": "Scalar prior alpha or array for Dirichlet." }, "beta": { "type": "number" }, "successes": { "type": "number" }, "trials": { "type": "number" },
+                        "mu0": { "type": "number" }, "prior_var": { "type": "number" }, "likelihood_var": { "type": "number" }, "data": { "type": "array", "items": { "type": "number" } }, "counts": { "type": "array", "items": { "type": "number" } },
+                        "log_density": { "type": "string" }, "variable": { "type": "string" }, "initial": { "type": "number" }, "step_size": { "type": "number" }, "n_samples": { "type": "integer" }, "burn_in": { "type": "integer" }, "seed": { "type": "integer" },
+                        "u": { "type": "array", "items": { "type": "number" } }, "v": { "type": "array", "items": { "type": "number" } }, "u_weights": { "type": "array", "items": { "type": "number" } }, "v_weights": { "type": "array", "items": { "type": "number" } },
+                        "a": { "type": "array", "items": { "type": "number" } }, "b": { "type": "array", "items": { "type": "number" } }, "cost_matrix": { "type": "array" }, "reg": { "type": "number" }, "max_iters": { "type": "integer" }, "tol": { "type": "number" }
+                    })
+                ]),
+                "required": ["operation"]
+            }
+        }),
+        json!({
+            "name": "nn_verify",
+            "description": "Neural Network Formal Verification, Robustness, Differential Privacy & Fairness Engine (Tool 40): (1) `ibp_crown_bounds`: sound IBP & tighter backward CROWN/LiRPA linear relaxation bounds, specification margin certification & deterministic PGD falsifier; (2) `lipschitz_spectral`: exact SVD spectral norms, global Lipschitz upper bound & certified L2 radius; (3) `exact_relu_smt`: complete exact ReLU MLP verification over rational boxes via IBP + branch-and-bound exact QF_LRA SMT (SAFE_PROVED / UNSAFE_COUNTEREXAMPLE / honest UNKNOWN); (4) `fairness_privacy_dp`: Balle-Wang Gaussian DP, Laplace DP, DP-SGD Rényi DP (RDP) accountant & group fairness audit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": { "type": "string", "enum": ["ibp_crown_bounds", "lipschitz_spectral", "exact_relu_smt", "fairness_privacy_dp"] },
+                    "sub_op": { "type": "string" },
+                    "layers": { "type": "array", "description": "[{ weights: [[...]], biases: [...], activation?: 'relu'|'tanh'|'linear' }]" },
+                    "lower": { "type": "array", "items": { "type": "number" } }, "upper": { "type": "array", "items": { "type": "number" } },
+                    "center": { "type": "array", "items": { "type": "number" } }, "epsilon": { "type": "number" },
+                    "true_label": { "type": "integer" }, "x0": { "type": "array", "items": { "type": "number" } }, "pgd_steps": { "type": "integer" },
+                    "output_index": { "type": "integer" }, "min_value": { "type": "number" }, "max_value": { "type": "number" }, "max_branches": { "type": "integer" },
+                    "delta": { "type": "number" }, "sensitivity": { "type": "number" }, "steps": { "type": "integer" }, "sampling_rate": { "type": "number" }, "noise_multiplier": { "type": "number" },
+                    "groups": { "type": "array", "description": "[{ name, tp, fp, tn, fn }]" }
+                },
+                "required": ["operation"]
+            }
+        }),
         ]
     })
 }

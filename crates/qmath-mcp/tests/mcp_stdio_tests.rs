@@ -40,10 +40,66 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
     writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).unwrap();
     stdin.flush().unwrap();
 
-    // 2. List tools -> verify all 36 tools registered (including formal_verify, math_verify, lean_prove, 5 expanded, and 8 cross-domain engines!)
+    // 2. List tools -> verify all 40 tools registered (including AI/DL/RL/Causal/NN-Verify engines!)
     let tools = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }));
     let tool_arr = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tool_arr.len(), 36);
+    assert_eq!(tool_arr.len(), 40);
+
+    // 2g. Call the 4 new AI tools over MCP stdio!
+    let dl = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 30,
+        "method": "tools/call",
+        "params": {
+            "name": "deep_learning_math",
+            "arguments": { "operation": "attention_transformer", "sub_op": "rope", "x": [1.0, 2.0, 3.0, 4.0], "position": 5 }
+        }
+    }));
+    assert_eq!(dl["result"]["isError"], false);
+
+    let rl = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 31,
+        "method": "tools/call",
+        "params": {
+            "name": "rl_control_ai",
+            "arguments": { "operation": "calibration_eval_ai", "sub_op": "pass_at_k", "n": 10, "c": 3, "k": 1 }
+        }
+    }));
+    assert_eq!(rl["result"]["isError"], false);
+
+    let bc = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 32,
+        "method": "tools/call",
+        "params": {
+            "name": "bayesian_causal_ai",
+            "arguments": { "operation": "optimal_transport", "sub_op": "wasserstein_1d", "u": [0.0, 1.0], "v": [2.0, 3.0] }
+        }
+    }));
+    assert_eq!(bc["result"]["isError"], false);
+
+    let nv = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 33,
+        "method": "tools/call",
+        "params": {
+            "name": "nn_verify",
+            "arguments": {
+                "operation": "exact_relu_smt",
+                "layers": [
+                    { "weights": [[1.0, 1.0], [-1.0, 1.0]], "biases": [0.5, 0.5], "activation": "relu" },
+                    { "weights": [[2.0, 1.0], [-1.0, -1.0]], "biases": [1.0, -2.0], "activation": "linear" }
+                ],
+                "center": [0.5, 0.5],
+                "epsilon": 0.2,
+                "true_label": 0
+            }
+        }
+    }));
+    assert_eq!(nv["result"]["isError"], false);
+    let nv_payload: Value = serde_json::from_str(nv["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(nv_payload["result"]["status"], "SAFE_PROVED");
 
     // 2f. Call math_verify (36th tool) and lean_prove.auto_prove over MCP stdio!
     let mv = send(&mut stdin, &mut reader, json!({
@@ -207,7 +263,7 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
 
     // 5. Resources & Prompts
     let res_list = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list" }));
-    assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 7);
+    assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 8);
 
     let res_read = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": { "uri": "qmath://guide/wolfram-syntax" } }));
     assert!(res_read["result"]["contents"][0]["text"].as_str().unwrap().contains("Integrate"));
@@ -250,7 +306,7 @@ fn test_mcp_stdio_handshake_tools_resources_prompts_and_plot_image() {
     assert_eq!(batch_arr.len(), 2);
     assert_eq!(batch_arr[0]["id"], 11);
     assert_eq!(batch_arr[1]["id"], 12);
-    assert_eq!(batch_arr[1]["result"]["tools"].as_array().unwrap().len(), 36);
+    assert_eq!(batch_arr[1]["result"]["tools"].as_array().unwrap().len(), 40);
 
     drop(stdin);
     let _ = child.wait();
