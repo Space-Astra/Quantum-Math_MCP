@@ -11,7 +11,7 @@ When performing mathematics, CAS simplification, symbolic matrices, ODE/PDE solv
 - **Keep payloads small**: Keep `pods: false` and `compact: true` unless step-by-step pods are requested. For `math_plot`, pass `include_image: true` only when inline PNG output is needed.
 - **Exactness & honesty guardrails**:
   - Check `is_exact` / `all_exact`. When `exact` is `null` or `is_exact` is `false`, treat `approx` strictly as a numeric approximation, never an exact algebraic solution.
-  - For `linear_algebra` `eigen`, distinguish `eigenvalues_exact` / `eigenvectors_exact` from float `eigenvalues_approx`.
+  - For `linear_algebra` `eigen`, inspect `eigenvalues_are_exact`, `eigenvectors_are_exact`, and `is_exact` (exact algebraic eigenvectors are computed for rational, quadratic-radical $\mathbb{Q}(\sqrt{d})$, and complex quadratic $\mathbb{Q}(i\sqrt{d})$ eigenvalues). For degree $\ge 3$ irrational eigenvalues, `eigenvectors_exact` is `null` (or partial with `eigenvectors_exact_partial: true` and `eigenvectors_exact_missing`), never `[]` — use `real_eigenvectors` / `eigenvectors_columns` only as floating-point approximations.
   - For `formal_verify` `smt_bv` (1–64 bit, supports `*`, `0b`, `>>>`, `s<`/`s<=`/`s>`/`s>=`, `rotl`/`rotr`), if `status` is `"UNKNOWN"` (`valid: null`), report the exact `reason` (`"conflict_limit"` vs `"timeout"`) and never claim it is `PROVED`.
   - `number_theory` `factor_int` accepts integer and scientific-notation integer strings (e.g. `"1.23e28"`).
 - **Load the `quantummath-fast` skill** whenever you need the full 36-tool `operation`/argument cheatsheet or copy-paste `qm_batch` recipes.

@@ -29,7 +29,7 @@ description: >-
 ## 3. 精确性与诚实性护栏（必查字段）
 
 - **`equation_solve` / `wolfram_eval`**：先看 `is_exact` / `all_exact`。不可约高次数值根会给出 `is_exact: false`、`exact: null`、`approx: "..."`，**严禁把数值近似当精确代数解**。
-- **`linear_algebra` (`eigen`)**：同时区分 `eigenvalues_exact` / `eigenvectors_exact` 与浮点 `eigenvalues_approx`（如精确值 `5` vs 浮点 `4.999999999999999`）。
+- **`linear_algebra` (`eigen`)**：核查 `eigenvalues_are_exact`、`eigenvectors_are_exact` 与 `is_exact`。已支持有理及二次根式/复数扩域 $\mathbb{Q}(\sqrt{d})$ 精确特征向量；对 3 次及以上无理特征值，`eigenvectors_exact` 返回 `null`（或附带 `eigenvectors_exact_partial: true` 与 `eigenvectors_exact_missing`），不再返回误导性空数组 `[]`，切勿与浮点 `eigenvalues_approx` / `real_eigenvectors` 混淆。
 - **`formal_verify` (`smt_bv`)**：支持 `bit_width: 1..=64`（CDCL+DAG+字级 AC 规范化，64 位结合律 < 0.2 ms）。若返回 `status: "UNKNOWN"`（`valid: null`），务必区分 `reason: "conflict_limit"`（冲突预算耗尽）与 `"timeout"`（时间到期），**绝不误判为 `PROVED`**。
 - **`number_theory` (`factor_int`)**：支持整数与科学计数整数字符串（如 `"1.23e28"`）。
 

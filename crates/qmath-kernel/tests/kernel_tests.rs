@@ -531,3 +531,123 @@ fn test_scientific_bigint_exact_cubic_honest_approx_and_exact_eigen() {
     let ev2_s = serde_json::to_string(&e2r["eigenvalues"]).unwrap();
     assert!(ev2_s.contains("sqrt(5)"), "expected radical eigenvalues, got {ev2_s}");
 }
+
+#[test]
+fn test_exact_quadratic_and_honest_uncomputed_eigenvectors() {
+    let k = QuantumMathKernel::new();
+
+    // 1. User repro: [[1, 2], [3, 4]] -> exact radical eigenvalues & eigenvectors in Q(sqrt(33))
+    let r1 = k.dispatch("linear_algebra", &json!({
+        "operation": "eigen",
+        "matrix": [[1, 2], [3, 4]],
+    }));
+    assert!(r1.ok, "r1 err: {:?}", r1.error);
+    let v1 = r1.result.unwrap();
+    assert_eq!(v1["is_exact"], true, "v1: {v1}");
+    assert_eq!(v1["eigenvalues_are_exact"], true, "v1: {v1}");
+    assert_eq!(v1["eigenvectors_are_exact"], true, "v1: {v1}");
+    assert_eq!(v1["method"], "exact_algebraic", "v1: {v1}");
+    let evecs1 = v1["eigenvectors_exact"].as_array().expect("eigenvectors_exact array");
+    assert_eq!(evecs1.len(), 2, "v1: {v1}");
+    for entry in evecs1 {
+        let lam = entry["eigenvalue"].as_str().unwrap();
+        let basis = entry["basis"].as_array().unwrap();
+        assert!(!basis.is_empty(), "empty basis for {lam}");
+        assert!(lam.contains("sqrt(33)"), "expected sqrt(33) in {lam}");
+        let chk = k.dispatch("math_verify", &json!({
+            "operation": "verify_eigen",
+            "matrix": [[1, 2], [3, 4]],
+            "eigenvalue": lam,
+            "eigenvector": basis[0],
+        }));
+        assert!(chk.ok, "verify_eigen err: {:?}", chk.error);
+        let cv = chk.result.unwrap();
+        assert_eq!(cv["status"], "PROVED", "failed verifying ({lam}, {:?}): {cv}", basis[0]);
+        assert_eq!(cv["valid"], true);
+    }
+
+    // 2. [[1, 1], [1, 2]] -> exact radical eigenvectors verified via math_verify
+    let r2 = k.dispatch("linear_algebra", &json!({
+        "operation": "eigen",
+        "matrix": [[1, 1], [1, 2]],
+    }));
+    let v2 = r2.result.unwrap();
+    assert_eq!(v2["is_exact"], true, "v2: {v2}");
+    let evecs2 = v2["eigenvectors_exact"].as_array().expect("eigenvectors_exact array");
+    assert_eq!(evecs2.len(), 2, "v2: {v2}");
+    for entry in evecs2 {
+        let chk = k.dispatch("math_verify", &json!({
+            "operation": "verify_eigen",
+            "matrix": [[1, 1], [1, 2]],
+            "eigenvalue": entry["eigenvalue"],
+            "eigenvector": entry["basis"][0],
+        }));
+        assert_eq!(chk.result.unwrap()["status"], "PROVED", "v2 entry: {entry}");
+    }
+
+    // 3. Complex conjugate eigenvalues [[0, -1], [1, 0]] -> ±I with exact eigenvectors
+    let r3 = k.dispatch("linear_algebra", &json!({
+        "operation": "eigen",
+        "matrix": [[0, -1], [1, 0]],
+    }));
+    let v3 = r3.result.unwrap();
+    assert_eq!(v3["is_exact"], true, "v3: {v3}");
+    let evecs3 = v3["eigenvectors_exact"].as_array().expect("eigenvectors_exact array");
+    assert_eq!(evecs3.len(), 2, "v3: {v3}");
+    let e3_str = serde_json::to_string(&evecs3).unwrap();
+    assert!(e3_str.contains('I'), "expected complex unit I in {e3_str}");
+    for entry in evecs3 {
+        let chk = k.dispatch("math_verify", &json!({
+            "operation": "verify_eigen",
+            "matrix": [[0, -1], [1, 0]],
+            "eigenvalue": entry["eigenvalue"],
+            "eigenvector": entry["basis"][0],
+        }));
+        let cv = chk.result.unwrap();
+        assert_eq!(cv["status"], "PROVED", "failed verifying complex eigenpair {entry}: {cv}");
+    }
+
+    // 4. Defective Jordan block [[2, 1], [0, 2]] -> algebraic mult 2, geometric mult 1
+    let r4 = k.dispatch("linear_algebra", &json!({
+        "operation": "eigen",
+        "matrix": [[2, 1], [0, 2]],
+    }));
+    let v4 = r4.result.unwrap();
+    assert_eq!(v4["is_exact"], true, "v4: {v4}");
+    assert_eq!(v4["eigenvectors_are_exact"], true, "v4: {v4}");
+    let evecs4 = v4["eigenvectors_exact"].as_array().unwrap();
+    assert_eq!(evecs4.len(), 1, "v4: {v4}");
+    assert_eq!(evecs4[0]["basis"].as_array().unwrap().len(), 1);
+    assert_eq!(evecs4[0]["geometric_multiplicity"], 1);
+    assert_eq!(evecs4[0]["algebraic_multiplicity"], 2);
+
+    // 5. Irreducible cubic [[0, 0, 1], [1, 0, 0], [0, 1, 1]] -> exact Cardano eigenvalues, honest null eigenvectors (NEVER []!)
+    let r5 = k.dispatch("linear_algebra", &json!({
+        "operation": "eigen",
+        "matrix": [[0, 0, 1], [1, 0, 0], [0, 1, 1]],
+    }));
+    let v5 = r5.result.unwrap();
+    assert_eq!(v5["is_exact"], false, "v5: {v5}");
+    assert_eq!(v5["eigenvalues_are_exact"], true, "v5: {v5}");
+    assert_eq!(v5["eigenvectors_are_exact"], false, "v5: {v5}");
+    assert_eq!(v5["method"], "exact_eigenvalues_numeric_eigenvectors", "v5: {v5}");
+    assert!(v5["eigenvectors_exact"].is_null(), "expected null, got {}", v5["eigenvectors_exact"]);
+    assert!(v5["eigenvectors_exact_note"].is_string(), "v5: {v5}");
+
+    // 6. Mixed 4x4 (rational eigenvalue 2 + irreducible cubic) -> partial exact eigenvectors
+    let r6 = k.dispatch("linear_algebra", &json!({
+        "operation": "eigen",
+        "matrix": [
+            [2, 0, 0, 0],
+            [0, 0, 0, 1],
+            [0, 1, 0, 0],
+            [0, 0, 1, 1]
+        ],
+    }));
+    let v6 = r6.result.unwrap();
+    assert_eq!(v6["is_exact"], false, "v6: {v6}");
+    assert_eq!(v6["eigenvectors_are_exact"], false, "v6: {v6}");
+    assert_eq!(v6["eigenvectors_exact_partial"], true, "v6: {v6}");
+    assert_eq!(v6["eigenvectors_exact"].as_array().unwrap().len(), 1, "v6: {v6}");
+    assert!(!v6["eigenvectors_exact_missing"].as_array().unwrap().is_empty(), "v6: {v6}");
+}

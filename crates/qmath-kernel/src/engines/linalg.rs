@@ -468,7 +468,127 @@ pub fn eigen_analysis(a: &DMatrix<f64>) -> MathResult<Value> {
     }))
 }
 
-/// Exact algebraic eigenvalue/eigenvector analysis over Q paired with numeric eigendecomposition.
+/// Element `a + b*ω` in the quadratic extension `Q(ω)` where `ω² = d`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QuadElem {
+    a: BigRational,
+    b: BigRational,
+}
+
+impl QuadElem {
+    fn zero() -> Self {
+        Self { a: BigRational::zero(), b: BigRational::zero() }
+    }
+
+    fn one() -> Self {
+        Self { a: BigRational::one(), b: BigRational::zero() }
+    }
+
+    fn from_rat(r: BigRational) -> Self {
+        Self { a: r, b: BigRational::zero() }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.a.is_zero() && self.b.is_zero()
+    }
+
+    fn neg(&self) -> Self {
+        Self { a: -&self.a, b: -&self.b }
+    }
+
+    fn sub(&self, o: &Self) -> Self {
+        Self { a: &self.a - &o.a, b: &self.b - &o.b }
+    }
+
+    fn mul(&self, o: &Self, d: &BigRational) -> Self {
+        Self {
+            a: &self.a * &o.a + &self.b * &o.b * d,
+            b: &self.a * &o.b + &self.b * &o.a,
+        }
+    }
+
+    fn inv(&self, d: &BigRational) -> Option<Self> {
+        let norm = &self.a * &self.a - &self.b * &self.b * d;
+        if norm.is_zero() {
+            return None;
+        }
+        Some(Self { a: &self.a / &norm, b: -&self.b / &norm })
+    }
+
+    fn to_expr(&self, d: &BigRational) -> Expr {
+        simplify(&Expr::add(
+            Expr::Rat(self.a.clone()),
+            Expr::mul(Expr::Rat(self.b.clone()), Expr::sqrt(Expr::Rat(d.clone()))),
+        ))
+    }
+}
+
+/// Exact nullspace basis of `(rm - lam * I)` over `Q(ω)` where `ω² = d`.
+fn exact_quad_nullspace(
+    rm: &[Vec<BigRational>],
+    lam: &QuadElem,
+    d: &BigRational,
+) -> Option<Vec<Vec<QuadElem>>> {
+    let n = rm.len();
+    if n == 0 || rm[0].len() != n {
+        return Some(vec![]);
+    }
+    let mut m: Vec<Vec<QuadElem>> = rm
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(j, val)| {
+                    let q = QuadElem::from_rat(val.clone());
+                    if i == j { q.sub(lam) } else { q }
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut pivots = Vec::new();
+    let mut row_idx = 0usize;
+    for col in 0..n {
+        if row_idx >= n {
+            break;
+        }
+        let Some(p_row) = (row_idx..n).find(|&r| !m[r][col].is_zero()) else {
+            continue;
+        };
+        m.swap(row_idx, p_row);
+        let p_inv = m[row_idx][col].inv(d)?;
+        for cell in m[row_idx].iter_mut().take(n).skip(col) {
+            *cell = cell.mul(&p_inv, d);
+        }
+        for r in 0..n {
+            if r == row_idx || m[r][col].is_zero() {
+                continue;
+            }
+            let factor = m[r][col].clone();
+            for c in col..n {
+                let prod = factor.mul(&m[row_idx][c], d);
+                m[r][c] = m[r][c].sub(&prod);
+            }
+        }
+        pivots.push(col);
+        row_idx += 1;
+    }
+
+    let free_cols: Vec<usize> = (0..n).filter(|c| !pivots.contains(c)).collect();
+    let mut basis = Vec::with_capacity(free_cols.len());
+    for &fc in &free_cols {
+        let mut vec = vec![QuadElem::zero(); n];
+        vec[fc] = QuadElem::one();
+        for (ri, &pc) in pivots.iter().enumerate() {
+            vec[pc] = m[ri][fc].neg();
+        }
+        basis.push(vec);
+    }
+    Some(basis)
+}
+
+/// Exact algebraic eigenvalue/eigenvector analysis over Q (and quadratic extensions Q(√d)) paired with numeric eigendecomposition.
 pub fn exact_eigen_analysis(rm: &[Vec<BigRational>], numeric_a: &DMatrix<f64>) -> MathResult<Value> {
     let mut num_val = eigen_analysis(numeric_a)?;
     let n = rm.len();
@@ -478,21 +598,179 @@ pub fn exact_eigen_analysis(rm: &[Vec<BigRational>], numeric_a: &DMatrix<f64>) -
 
     let (char_poly, char_expr) = exact_charpoly(rm, "lambda")?;
     let (_, factors) = char_poly.factor_over_q();
-    let mut all_exact = true;
+    let mut eigenvalues_are_exact = true;
+    let mut eigenvectors_are_exact = true;
     let mut exact_eigs = Vec::new();
     let mut exact_flat_strings = Vec::new();
     let mut exact_evecs = Vec::new();
+    let mut missing_evecs = Vec::new();
 
     for (fp, mult) in factors {
+        let deg = fp.degree();
+        if deg == 1 {
+            let lam = -&fp.coeffs[0] / &fp.coeffs[1];
+            let r = Expr::Rat(lam.clone());
+            let pretty = to_pretty(&r);
+            for _ in 0..mult {
+                exact_flat_strings.push(Value::String(pretty.clone()));
+            }
+            exact_eigs.push(json!({
+                "value": pretty,
+                "approx": r.try_approx_string(),
+                "latex": to_latex(&r),
+                "wolfram": to_wolfram(&r),
+                "multiplicity": mult,
+                "is_exact": true,
+            }));
+
+            let mut shifted = rm.to_vec();
+            for (i, row) in shifted.iter_mut().enumerate().take(n) {
+                row[i] -= &lam;
+            }
+            let basis = exact_nullspace(&shifted);
+            if !basis.is_empty() {
+                let gmult = basis.len();
+                let fmt_basis: Vec<Vec<String>> = basis
+                    .iter()
+                    .map(|v| v.iter().map(ToString::to_string).collect())
+                    .collect();
+                let fmt_latex: Vec<Vec<String>> = basis
+                    .iter()
+                    .map(|v| v.iter().map(format_rat_latex).collect())
+                    .collect();
+                let fmt_wolfram: Vec<Vec<String>> = basis
+                    .iter()
+                    .map(|v| v.iter().map(ToString::to_string).collect())
+                    .collect();
+                exact_evecs.push(json!({
+                    "eigenvalue": lam.to_string(),
+                    "basis": fmt_basis,
+                    "latex": fmt_latex,
+                    "wolfram": fmt_wolfram,
+                    "geometric_multiplicity": gmult,
+                    "algebraic_multiplicity": mult,
+                }));
+            } else {
+                eigenvectors_are_exact = false;
+                missing_evecs.push(pretty);
+            }
+            continue;
+        }
+
+        if deg == 2 {
+            let c0 = &fp.coeffs[0];
+            let c1 = &fp.coeffs[1];
+            let c2 = &fp.coeffs[2];
+            let two = BigRational::from_integer(BigInt::from(2));
+            let four = BigRational::from_integer(BigInt::from(4));
+            let disc = c1 * c1 - &four * c2 * c0;
+            if !disc.is_zero() {
+                let two_c2 = c2 * &two;
+                let a_part = -c1 / &two_c2;
+                let b_mag = BigRational::one() / &two_c2;
+                for sign in [BigRational::one(), -BigRational::one()] {
+                    let lam_q = QuadElem { a: a_part.clone(), b: &b_mag * &sign };
+                    let r = lam_q.to_expr(&disc);
+                    let is_ex = r.is_exact();
+                    if !is_ex {
+                        eigenvalues_are_exact = false;
+                    }
+                    let pretty = to_pretty(&r);
+                    if is_ex {
+                        for _ in 0..mult {
+                            exact_flat_strings.push(Value::String(pretty.clone()));
+                        }
+                    }
+                    exact_eigs.push(json!({
+                        "value": if is_ex { json!(pretty) } else { Value::Null },
+                        "approx": if is_ex { json!(r.try_approx_string()) } else { json!(pretty) },
+                        "latex": to_latex(&r),
+                        "wolfram": to_wolfram(&r),
+                        "multiplicity": mult,
+                        "is_exact": is_ex,
+                    }));
+
+                    let quad_basis = exact_quad_nullspace(rm, &lam_q, &disc);
+                    if let Some(basis) = quad_basis
+                        && !basis.is_empty()
+                    {
+                        let gmult = basis.len();
+                        let expr_basis: Vec<Vec<Expr>> = basis
+                            .into_iter()
+                            .map(|v| v.into_iter().map(|q| q.to_expr(&disc)).collect())
+                            .collect();
+                        let fmt_basis: Vec<Vec<String>> = expr_basis
+                            .iter()
+                            .map(|v| v.iter().map(to_pretty).collect())
+                            .collect();
+                        let fmt_latex: Vec<Vec<String>> = expr_basis
+                            .iter()
+                            .map(|v| v.iter().map(to_latex).collect())
+                            .collect();
+                        let fmt_wolfram: Vec<Vec<String>> = expr_basis
+                            .iter()
+                            .map(|v| v.iter().map(to_wolfram).collect())
+                            .collect();
+                        exact_evecs.push(json!({
+                            "eigenvalue": pretty,
+                            "basis": fmt_basis,
+                            "latex": fmt_latex,
+                            "wolfram": fmt_wolfram,
+                            "geometric_multiplicity": gmult,
+                            "algebraic_multiplicity": mult,
+                        }));
+                    } else if let Some(lam_r) = r.as_rational() {
+                        let mut shifted = rm.to_vec();
+                        for (i, row) in shifted.iter_mut().enumerate().take(n) {
+                            row[i] -= lam_r;
+                        }
+                        let basis = exact_nullspace(&shifted);
+                        if !basis.is_empty() {
+                            let gmult = basis.len();
+                            let fmt_basis: Vec<Vec<String>> = basis
+                                .iter()
+                                .map(|v| v.iter().map(ToString::to_string).collect())
+                                .collect();
+                            let fmt_latex: Vec<Vec<String>> = basis
+                                .iter()
+                                .map(|v| v.iter().map(format_rat_latex).collect())
+                                .collect();
+                            let fmt_wolfram: Vec<Vec<String>> = basis
+                                .iter()
+                                .map(|v| v.iter().map(ToString::to_string).collect())
+                                .collect();
+                            exact_evecs.push(json!({
+                                "eigenvalue": lam_r.to_string(),
+                                "basis": fmt_basis,
+                                "latex": fmt_latex,
+                                "wolfram": fmt_wolfram,
+                                "geometric_multiplicity": gmult,
+                                "algebraic_multiplicity": mult,
+                            }));
+                        } else {
+                            eigenvectors_are_exact = false;
+                            missing_evecs.push(pretty);
+                        }
+                    } else {
+                        eigenvectors_are_exact = false;
+                        missing_evecs.push(pretty);
+                    }
+                }
+                continue;
+            }
+        }
+
         let fp_expr = fp.to_expr("lambda");
         let Ok((roots, _)) = crate::cas::solve::solve_equation(&fp_expr, "lambda") else {
-            all_exact = false;
+            eigenvalues_are_exact = false;
+            eigenvectors_are_exact = false;
+            missing_evecs.push(format!("roots of {}", to_pretty(&fp_expr)));
             continue;
         };
         for r in roots {
             let is_ex = r.is_exact();
             if !is_ex {
-                all_exact = false;
+                eigenvalues_are_exact = false;
             }
             let pretty = to_pretty(&r);
             if is_ex {
@@ -516,36 +794,72 @@ pub fn exact_eigen_analysis(rm: &[Vec<BigRational>], numeric_a: &DMatrix<f64>) -
                 }
                 let basis = exact_nullspace(&shifted);
                 if !basis.is_empty() {
+                    let gmult = basis.len();
                     let fmt_basis: Vec<Vec<String>> = basis
-                        .into_iter()
+                        .iter()
+                        .map(|v| v.iter().map(ToString::to_string).collect())
+                        .collect();
+                    let fmt_latex: Vec<Vec<String>> = basis
+                        .iter()
+                        .map(|v| v.iter().map(format_rat_latex).collect())
+                        .collect();
+                    let fmt_wolfram: Vec<Vec<String>> = basis
+                        .iter()
                         .map(|v| v.iter().map(ToString::to_string).collect())
                         .collect();
                     exact_evecs.push(json!({
                         "eigenvalue": lam.to_string(),
                         "basis": fmt_basis,
+                        "latex": fmt_latex,
+                        "wolfram": fmt_wolfram,
+                        "geometric_multiplicity": gmult,
+                        "algebraic_multiplicity": mult,
                     }));
+                } else {
+                    eigenvectors_are_exact = false;
+                    missing_evecs.push(pretty);
                 }
+            } else {
+                eigenvectors_are_exact = false;
+                missing_evecs.push(pretty);
             }
         }
     }
 
+    let all_exact = eigenvalues_are_exact && eigenvectors_are_exact && !exact_eigs.is_empty();
     if let Some(obj) = num_val.as_object_mut() {
         obj.insert("characteristic_polynomial".into(), json!(to_pretty(&char_expr)));
         obj.insert("is_exact".into(), json!(all_exact));
+        obj.insert("eigenvalues_are_exact".into(), json!(eigenvalues_are_exact));
+        obj.insert("eigenvectors_are_exact".into(), json!(eigenvectors_are_exact));
         obj.insert(
             "method".into(),
             json!(if all_exact {
                 "exact_algebraic"
+            } else if eigenvalues_are_exact {
+                "exact_eigenvalues_numeric_eigenvectors"
             } else {
                 "mixed_or_numeric_floating_point"
             }),
         );
         obj.insert(
             "eigenvalues_exact".into(),
-            if all_exact { json!(exact_eigs) } else { Value::Null },
+            if eigenvalues_are_exact { json!(exact_eigs) } else { Value::Null },
         );
-        obj.insert("eigenvectors_exact".into(), json!(exact_evecs));
-        if all_exact {
+        if eigenvectors_are_exact {
+            obj.insert("eigenvectors_exact".into(), json!(exact_evecs));
+        } else if exact_evecs.is_empty() {
+            obj.insert("eigenvectors_exact".into(), Value::Null);
+            obj.insert(
+                "eigenvectors_exact_note".into(),
+                json!("Exact algebraic eigenvectors were not computed for degree >= 3 irrational eigenvalues; use real_eigenvectors / eigenvectors_columns for floating-point approximations."),
+            );
+        } else {
+            obj.insert("eigenvectors_exact".into(), json!(exact_evecs));
+            obj.insert("eigenvectors_exact_partial".into(), json!(true));
+            obj.insert("eigenvectors_exact_missing".into(), json!(missing_evecs));
+        }
+        if eigenvalues_are_exact {
             obj.insert("eigenvalues".into(), Value::Array(exact_flat_strings));
         }
     }

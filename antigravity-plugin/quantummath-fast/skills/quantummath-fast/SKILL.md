@@ -33,7 +33,7 @@ into **4 ultra-compact tools** backed by a persistent warm `quantummath-mcp.exe`
 ## 3. Exactness & Honesty Guardrails
 
 - **`equation_solve` / `wolfram_eval`**: Inspect `is_exact` / `all_exact`. When `exact: null` or `is_exact: false`, treat `approx` strictly as a numeric approximation, never an exact algebraic solution.
-- **`linear_algebra` (`eigen`)**: Distinguish `eigenvalues_exact` / `eigenvectors_exact` from float `eigenvalues_approx`. Symbolic matrices up to 6×6 work natively on `det`, `trace`, `transpose`, `inverse`, `multiply`, `charpoly`, `solve_linear`, and 2×2 `eigen`.
+- **`linear_algebra` (`eigen`)**: Inspect `eigenvalues_are_exact`, `eigenvectors_are_exact`, and `is_exact`. Exact eigenvectors are computed over $\mathbb{Q}$ and quadratic extensions $\mathbb{Q}(\sqrt{d})$ (including complex $\pm i$). For degree $\ge 3$ irrational eigenvalues, `eigenvectors_exact` is `null` (or marked `eigenvectors_exact_partial: true` with `eigenvectors_exact_missing`) — never treat uncomputed exact eigenvectors as "no eigenvector exists", and distinguish them from float `eigenvalues_approx` / `real_eigenvectors`. Symbolic matrices up to 6×6 work natively on `det`, `trace`, `transpose`, `inverse`, `multiply`, `charpoly`, `solve_linear`, and 2×2 `eigen`.
 - **`formal_verify` (`smt_bv`)**: Supports `bit_width: 1..=64` with `*`, `0b`, `>>>`, `s<`/`s<=`/`s>`/`s>=`, `rotl`/`rotr`. When `status: "UNKNOWN"` (`valid: null`), report the exact `reason` (`"conflict_limit"` vs `"timeout"`) and **never** report it as `PROVED`.
 - **`number_theory` (`factor_int`)**: Accepts both plain integer and scientific-notation integer strings (e.g. `"1.23e28"`).
 
