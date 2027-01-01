@@ -1,16 +1,17 @@
 {
   "name": "dsh-quantummath-fast",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
-  "description": "Self-contained QuantumMath-MCP plugin for DeepSeek Harness: lazy-start + idle auto-shutdown stdio client (no standalone MCP needed), 3 compact native tools covering all 40 engines (qm_eval / qm_batch / qm_call), LRU cache, /qm slash commands, and quantummath-fast skill.",
+  "description": "Self-contained QuantumMath-MCP plugin for DeepSeek Harness: lazy-start + idle auto-shutdown stdio client, native Settings UI configuration page, 3 compact tools covering all 40 engines, LRU cache, /qm slash commands, and quantummath-fast skill.",
   "main": "lib/index.js",
   "icon": "icon.svg",
   "exports": {
     ".": "./lib/index.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json",
-    "./icon": "./icon.svg"
+    "./icon.svg": "./icon.svg"
   },
   "dsh": {
     "bundle": {
@@ -19,6 +20,7 @@
   },
   "files": [
     "lib/",
+    "locale/",
     "skills/",
     "scripts/",
     "cordis.patch.yml",

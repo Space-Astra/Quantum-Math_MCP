@@ -14,15 +14,18 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import readline from 'node:readline'
 
 const BIN_PATH = process.env.QMATH_BIN || 'F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe'
 
 async function main() {
   assert.ok(existsSync(BIN_PATH), `Binary not found: ${BIN_PATH}`)
+  const dataDir = mkdtempSync(join(tmpdir(), 'qmath-fast-cfg-'))
 
-  const child = spawn(BIN_PATH, ['--fast-mcp'], {
+  const child = spawn(BIN_PATH, ['--fast-mcp', `--data-dir=${dataDir}`], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, QMATH_WORKERS: '4' },
     windowsHide: true,
@@ -79,11 +82,55 @@ async function main() {
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
 
     const list = await rpc('tools/list')
-    const toolNames = list.result.tools.map((t) => t.name).sort()
-    assert.deepEqual(toolNames, ['qm_batch', 'qm_call', 'qm_eval', 'qm_status'])
+    const toolMap = Object.fromEntries(list.result.tools.map((t) => [t.name, t]))
+    const modelTools = list.result.tools
+      .filter((t) => !t._meta?.ui?.visibility || t._meta.ui.visibility.includes('model'))
+      .map((t) => t.name)
+      .sort()
+    const appOnlyTools = list.result.tools
+      .filter((t) => Array.isArray(t._meta?.ui?.visibility) && !t._meta.ui.visibility.includes('model'))
+      .map((t) => t.name)
+      .sort()
+    assert.deepEqual(modelTools, ['qm_batch', 'qm_call', 'qm_config', 'qm_eval', 'qm_status'])
+    assert.deepEqual(appOnlyTools, ['qm_app_action', 'qm_app_get_config', 'qm_app_save_config'])
+    assert.equal(toolMap.qm_config._meta?.ui?.resourceUri, 'ui://quantummath/config.html')
+    const entryTypes = (toolMap.qm_config._meta?.['com.google.antigravity/ui']?.entrypoints || []).map((e) => e.type).sort()
+    assert.deepEqual(entryTypes, ['aux_pane', 'global'])
+
     const resList = await rpc('resources/list')
-    assert.equal(resList.result.resources.length, 8, 'expected 8 MCP resources')
-    console.log(`OK   tools/list (${toolNames.join(', ')}), resources=${resList.result.resources.length}`)
+    assert.equal(resList.result.resources.length, 9, 'expected 9 MCP resources incl. config app')
+    const appRes = await rpc('resources/read', { uri: 'ui://quantummath/config.html' })
+    assert.equal(appRes.result.contents[0].mimeType, 'text/html;profile=mcp-app')
+    assert.ok(appRes.result.contents[0].text.includes('<!DOCTYPE html>'))
+    console.log(`OK   tools/list (model=${modelTools.join(',')}; appOnly=${appOnlyTools.join(',')}), resources=${resList.result.resources.length}`)
+
+    // 1b. MCP App config open, save & persist, probe_lean, test_eval
+    const cfgOpen = await rpc('tools/call', { name: 'qm_config', arguments: {} })
+    assert.equal(cfgOpen.result.isError, false)
+    assert.ok(cfgOpen.result.structuredContent?.config)
+    const cfgSave = await rpc('tools/call', {
+      name: 'qm_app_save_config',
+      arguments: { config: { default_timeout_ms: 12345, cache_max_entries: 128, compact_default: true } },
+    })
+    assert.equal(cfgSave.result.isError, false)
+    assert.equal(cfgSave.result.structuredContent.persisted, true)
+    assert.equal(cfgSave.result.structuredContent.config.default_timeout_ms, 12345)
+    const persistedJson = JSON.parse(readFileSync(join(dataDir, 'fast_config.json'), 'utf8'))
+    assert.equal(persistedJson.default_timeout_ms, 12345)
+    assert.equal(persistedJson.cache_max_entries, 128)
+    const actEval = await rpc('tools/call', {
+      name: 'qm_app_action',
+      arguments: { action: 'test_eval', expression: '__LIMIT_SINX__' },
+    })
+    assert.equal(actEval.result.isError, false)
+    assert.equal(actEval.result.structuredContent.action_result.exact, '1')
+    const actProbe = await rpc('tools/call', {
+      name: 'qm_app_action',
+      arguments: { action: 'probe_lean' },
+    })
+    assert.equal(actProbe.result.isError, false)
+    assert.equal(typeof actProbe.result.structuredContent.lean_status.lean_available, 'boolean')
+    console.log('OK   MCP App config UI (qm_config, qm_app_save_config persisted, probe_lean, test_eval)')
 
     // 2. qm_eval miss -> LRU cache hit
     const r1 = (await callTool('qm_eval', { expression: 'Integrate[Sin[x]^2, {x, 0, Pi}]' })).data
@@ -274,6 +321,7 @@ async function main() {
     console.log('\nALL ANTIGRAVITY QUANTUMMATH-FAST MCP SELFTESTS PASSED!')
   } finally {
     rl.close()
+    rmSync(dataDir, { recursive: true, force: true })
     try {
       child.stdin.end()
     } catch {

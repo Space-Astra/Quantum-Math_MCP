@@ -29,7 +29,8 @@ USAGE:
 
 OPTIONS:
     (no args)               Start full 40-tool MCP JSON-RPC 2.0 server over stdio
-    --fast-mcp              Start compact 4-tool plugin MCP server over stdio (LRU cache + batching)
+    --fast-mcp              Start compact 4-tool plugin MCP server over stdio (LRU cache + batching + UI config app)
+    --data-dir <DIR>        Persistent directory for fast-mcp config (`fast_config.json`)
     --http [ADDR]           Start HTTP JSON-RPC server (default: 127.0.0.1:8765)
     --eval, -e <EXPR>       Evaluate a Wolfram/LaTeX/math expression and print JSON Pods
     --list-tools            Print all MCP tool schemas as JSON
@@ -74,13 +75,37 @@ fn main() {
 
     if args.iter().any(|a| a == "--fast-mcp") {
         let workers = resolve_worker_count();
-        let state = Arc::new(fast_mcp::FastMcpState::new(kernel, workers));
+        let data_dir = parse_data_dir(&args);
+        let state = Arc::new(fast_mcp::FastMcpState::new(kernel, workers, data_dir));
         fast_mcp::run_fast_stdio_server(state);
         return;
     }
 
     // Default: MCP JSON-RPC 2.0 over stdio
     run_stdio_server(kernel);
+}
+
+fn parse_data_dir(args: &[String]) -> Option<std::path::PathBuf> {
+    for (i, arg) in args.iter().enumerate() {
+        if let Some(val) = arg.strip_prefix("--data-dir=") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && !trimmed.contains("${PLUGIN_DATA}") {
+                return Some(std::path::PathBuf::from(trimmed));
+            }
+        } else if arg == "--data-dir"
+            && let Some(val) = args.get(i + 1)
+        {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && !trimmed.contains("${PLUGIN_DATA}") {
+                return Some(std::path::PathBuf::from(trimmed));
+            }
+        }
+    }
+    std::env::var("QMATH_DATA_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.contains("${PLUGIN_DATA}"))
+        .map(std::path::PathBuf::from)
 }
 
 fn resolve_worker_count() -> usize {

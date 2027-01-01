@@ -39,6 +39,12 @@ Copy-Item -Force (Join-Path $PluginSrcDir "icon.svg") (Join-Path $TargetPluginDi
 Copy-Item -Force (Join-Path $PluginSrcDir "README.md") (Join-Path $TargetPluginDir "README.md")
 Copy-Item -Force (Join-Path $PluginSrcDir "lib\*.js") (Join-Path $TargetPluginDir "lib")
 Copy-Item -Force (Join-Path $PluginSrcDir "scripts\*") (Join-Path $TargetPluginDir "scripts")
+$LocaleSrc = Join-Path $PluginSrcDir "locale"
+if (Test-Path $LocaleSrc) {
+    $LocaleDst = Join-Path $TargetPluginDir "locale"
+    New-Item -ItemType Directory -Force -Path $LocaleDst | Out-Null
+    Copy-Item -Force (Join-Path $LocaleSrc "*.json") $LocaleDst
+}
 
 # Render cordis.patch.yml with exact local binaryPath (UTF-8 without BOM)
 $PatchTemplate = Get-Content -Path (Join-Path $PluginSrcDir "cordis.patch.yml") -Raw -Encoding UTF8

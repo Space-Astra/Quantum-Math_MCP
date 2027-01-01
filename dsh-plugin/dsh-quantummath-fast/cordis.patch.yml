@@ -1,15 +1,23 @@
 # dsh-quantummath-fast — DeepSeek Harness Cordis Bundle Patch
 # Plugin-integrated lazy stdio client (0 MB idle until first call, auto-shutdown after 5 min idle),
-# 3 compact native tools (qm_eval / qm_batch / qm_call covering all 40 tools), LRU cache, and /qm commands.
+# native DSH Settings UI configuration page, 3 compact tools (40 engines), LRU cache, and /qm commands.
 - insert:
     - id: dsh-quantummath-fast
       name: 'dsh-quantummath-fast'
       config:
         binaryPath: 'F:\QuantumMath-MCP\target\release\quantummath-mcp.exe'
-        defaultTimeoutMs: 10000
-        cacheMaxEntries: 256
-        cacheTtlMs: 300000
-        idleShutdownMs: 300000
-        compactDefault: true
-        injectPromptGuide: true
-        eagerWarmup: false
+        mcpService:
+          workers: 4
+          defaultTimeoutMs: 10000
+          eagerWarmup: false
+          idleShutdownMs: 300000
+        cacheAndTokens:
+          compactDefault: true
+          cacheMaxEntries: 256
+          cacheTtlMs: 300000
+          injectPromptGuide: true
+        lean4Bridge:
+          leanBin: ''
+          lakeBin: ''
+          elanBin: ''
+          defaultProjectDir: ''

@@ -489,8 +489,10 @@ fn test_mcp_stdio_concurrent_dispatch_no_head_of_line_blocking() {
 #[test]
 fn test_mcp_stdio_fast_mcp_mode() {
     let bin = env!("CARGO_BIN_EXE_quantummath-mcp");
+    let data_dir = std::env::temp_dir().join(format!("qmath_fast_cfg_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_dir);
     let mut child = Command::new(bin)
-        .arg("--fast-mcp")
+        .args(["--fast-mcp", &format!("--data-dir={}", data_dir.display())])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -518,13 +520,52 @@ fn test_mcp_stdio_fast_mcp_mode() {
     assert_eq!(init["result"]["serverInfo"]["name"], "quantummath-fast");
 
     let tools = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }));
-    let names: Vec<&str> = tools["result"]["tools"]
-        .as_array()
-        .unwrap()
+    let tool_arr = tools["result"]["tools"].as_array().unwrap();
+    let model_names: Vec<&str> = tool_arr
         .iter()
+        .filter(|t| t["_meta"]["ui"]["visibility"].as_array().is_none_or(|v| v.iter().any(|x| x == "model")))
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["qm_eval", "qm_batch", "qm_call", "qm_status"]);
+    assert_eq!(model_names, vec!["qm_eval", "qm_batch", "qm_call", "qm_status", "qm_config"]);
+    let app_only_names: Vec<&str> = tool_arr
+        .iter()
+        .filter(|t| t["_meta"]["ui"]["visibility"].as_array().is_some_and(|v| !v.iter().any(|x| x == "model")))
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(app_only_names, vec!["qm_app_get_config", "qm_app_save_config", "qm_app_action"]);
+
+    // Verify MCP App config resource + live persistence
+    let res = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list", "params": {} }));
+    assert_eq!(res["result"]["resources"].as_array().unwrap().len(), 9);
+    let ui_read = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "resources/read",
+        "params": { "uri": "ui://quantummath/config.html" }
+    }));
+    assert_eq!(ui_read["result"]["contents"][0]["mimeType"], "text/html;profile=mcp-app");
+    assert!(ui_read["result"]["contents"][0]["text"].as_str().unwrap().contains("<!DOCTYPE html>"));
+
+    let cfg_save = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+            "name": "qm_app_save_config",
+            "arguments": { "config": { "default_timeout_ms": 14000, "cache_max_entries": 128 } }
+        }
+    }));
+    assert_eq!(cfg_save["result"]["structuredContent"]["persisted"], true);
+    assert_eq!(cfg_save["result"]["structuredContent"]["config"]["default_timeout_ms"], 14000);
+    assert!(data_dir.join("fast_config.json").is_file());
+
+    let cfg_open = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": { "name": "qm_config", "arguments": {} }
+    }));
+    assert_eq!(cfg_open["result"]["structuredContent"]["config"]["cache_max_entries"], 128);
 
     // Miss then cache hit strips stale session_ref
     let r1_rpc = send(&mut stdin, &mut reader, json!({
@@ -570,7 +611,7 @@ fn test_mcp_stdio_fast_mcp_mode() {
     assert_eq!(batch["results"][0]["data"]["exact"], "1");
     assert_eq!(batch["results"][1]["data"]["result"]["status"], "PROVED");
 
-    // Status + resources
+    // Status
     let st_rpc = send(&mut stdin, &mut reader, json!({
         "jsonrpc": "2.0",
         "id": 6,
@@ -581,10 +622,8 @@ fn test_mcp_stdio_fast_mcp_mode() {
     assert_eq!(st["stats"]["toolCount"], 40);
     assert_eq!(st["stats"]["mode"], "native_rust_fast_mcp");
 
-    let res = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list", "params": {} }));
-    assert_eq!(res["result"]["resources"].as_array().unwrap().len(), 8);
-
     drop(stdin);
     let status = child.wait().expect("wait --fast-mcp");
+    let _ = std::fs::remove_dir_all(&data_dir);
     assert!(status.success(), "expected clean exit 0, got {status}");
 }

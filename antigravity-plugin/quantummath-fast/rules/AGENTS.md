@@ -7,6 +7,7 @@ When performing mathematics, CAS simplification, symbolic matrices, ODE/PDE solv
   - `qm_batch`: `{ "calls": [{ "id"?: "k", "tool": "...", "operation"?: "...", "args"?: {...}, "nocache"?: false }], "mode"?: "parallel"|"pipeline", "session"?: "...", "stop_on_error"?: false, "compact"?: true, "timeout_ms"?: 10000 }` (max 32 calls)
   - `qm_call`: `{ "tool": "...", "operation"?: "...", "args"?: {...}, "compact"?: true, "include_image"?: false, "timeout_ms"?: 10000, "nocache"?: false }`
   - `qm_status`: `{ "bench"?: false, "clear_cache"?: false }`
+  - `qm_config`: `{}` (opens the interactive **QuantumMath MCP 配置** MCP App page in the side pane/sidebar for live runtime tuning, cache, Lean 4 paths, benchmark & sandbox)
 - **Batch first**: Pack 2+ independent calculations or proofs into one `qm_batch` (`mode: "parallel"`) to hit the 4-worker Rust pool in a single turn. Use `mode: "pipeline"` with a named `session` for stateful multi-step derivations.
 - **Keep payloads small**: Keep `pods: false` and `compact: true` unless step-by-step pods are requested. For `math_plot`, pass `include_image: true` only when inline PNG output is needed.
 - **Syntax & caching**: Domain tools accept both standard math (`sin(x)/x`) and Wolfram bracket function calls (`Sin[x]/x`, `Exp[-x^2]`, `Sqrt[x]`); Wolfram *commands* (`Integrate[...]`, `Solve[...]`) stay in `qm_eval` / `wolfram_eval`. Cache hits automatically strip stale `session_ref`.

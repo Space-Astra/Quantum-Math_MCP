@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "QuantumMath Fast（数学 / 验证 / Lean 4）",
+    "description": "40 个纯 Rust 数学、符号代数、形式化验证、Lean 4 定理证明与 AI 引擎：插件内按需懒启动 + 空闲自动回收，附带可视化 MCP 服务配置页。"
+  }
+}

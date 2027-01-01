@@ -32,6 +32,19 @@ async function main() {
 
   const assertSupportedJsonSchema = await loadDshValidator()
   const plugin = await import('file:///' + resolve(PLUGIN_DIR, 'lib/index.js').replace(/\\/g, '/'))
+  assert.ok(plugin.Config, 'plugin.Config Schemastery schema must be defined for DSH Settings UI')
+  const norm = plugin.normalizeConfig({
+    mcpService: { workers: 6, defaultTimeoutMs: 15000, eagerWarmup: false, idleShutdownMs: 120000 },
+    cacheAndTokens: { cacheMaxEntries: 512, compactDefault: false },
+    lean4Bridge: { leanBin: 'C:\\lean\\lean.exe', defaultProjectDir: 'F:\\lean-proj' },
+  })
+  assert.equal(norm.workers, 6)
+  assert.equal(norm.defaultTimeoutMs, 15000)
+  assert.equal(norm.cacheMaxEntries, 512)
+  assert.equal(norm.compactDefault, false)
+  assert.equal(norm.leanBin, 'C:\\lean\\lean.exe')
+  assert.equal(norm.defaultProjectDir, 'F:\\lean-proj')
+  console.log('OK   DSH Settings UI Config schema loaded & normalizeConfig verified')
 
   const sections = []
   const tools = new Map()

@@ -7,35 +7,154 @@
  * and a KV-cache-safe routing guide.
  */
 
+import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import { join } from 'node:path'
+
 import { QuantumMathFastClient } from './client.js'
 
-const VERSION = '1.1.0'
+const VERSION = '1.2.0'
 
-// Optional peer dependency: soft-import so bare Node selftests work outside DSH profile.
+// Optional peer dependency: soft-import + DSH profile createRequire fallback (Windows Junction safe).
 let z = null
 try {
   const mod = await import('@deepseek-ai/schemastery')
   z = mod.default ?? mod
 } catch {
-  /* bare Node environment */
+  /* Windows Junction resolves ESM from real target dir; fall back to DSH profile package.json */
+}
+if (!z) {
+  const profileCandidates = [
+    ...(process.env.DSH_PROFILE_DIR ? [join(process.env.DSH_PROFILE_DIR, 'package.json')] : []),
+    join(os.homedir(), '.dsh', 'profiles', 'desktop', 'package.json'),
+  ]
+  for (const pkgJson of profileCandidates) {
+    if (!existsSync(pkgJson)) continue
+    try {
+      const req = createRequire(pkgJson)
+      const mod = req('@deepseek-ai/schemastery')
+      z = mod.default ?? mod
+      if (z) break
+    } catch {
+      /* try next candidate */
+    }
+  }
 }
 
 export const name = 'dsh-quantummath-fast'
 export const version = VERSION
 export const inject = ['tools', 'systemPrompt', 'commands']
 
-export const Config = z
-  ? z.object({
-      binaryPath: z.string().default('F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe'),
-      defaultTimeoutMs: z.number().min(100).max(120000).default(10000),
-      cacheMaxEntries: z.number().min(0).max(2048).default(256),
-      cacheTtlMs: z.number().min(0).max(3600000).default(300000),
-      idleShutdownMs: z.number().min(0).max(3600000).default(300000),
-      compactDefault: z.boolean().default(true),
-      injectPromptGuide: z.boolean().default(true),
-      eagerWarmup: z.boolean().default(false),
-    })
-  : undefined
+function buildConfigSchema(schema) {
+  if (!schema) return undefined
+  const desc = (field, text) =>
+    typeof field.description === 'function' ? field.description(text) : field
+
+  return schema.object({
+    binaryPath: desc(
+      schema.string().default('F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe'),
+      'QuantumMath-MCP 原生 Rust 可执行文件路径（quantummath-mcp.exe）',
+    ),
+    mcpService: schema
+      .object({
+        workers: desc(
+          schema.number().min(1).max(16).default(4),
+          '并行工作线程数（1–16，默认 4；控制 Rust stdio 线程池规模）',
+        ),
+        defaultTimeoutMs: desc(
+          schema.number().min(100).max(120000).default(10000),
+          '默认单次调用超时毫秒数（100–120000，保护 smt_bv 等重证明不堵死服务）',
+        ),
+        eagerWarmup: desc(
+          schema.boolean().default(false),
+          '启动时预热进程（关闭则为按需懒启动，首次调用前 0 MB 占用）',
+        ),
+        idleShutdownMs: desc(
+          schema.number().min(0).max(3600000).default(300000),
+          '空闲自动退出毫秒数（0 表示禁用；无状态会话空闲满该时长自动回收进程）',
+        ),
+      })
+      .default({}),
+    cacheAndTokens: schema
+      .object({
+        compactDefault: desc(
+          schema.boolean().default(true),
+          '默认启用紧凑输出（裁剪冗余 Pods 与空字段以省 Token，保留精确性标志与 UNKNOWN 原因）',
+        ),
+        cacheMaxEntries: desc(
+          schema.number().min(0).max(2048).default(256),
+          'LRU 缓存最大条数（0 表示禁用缓存）',
+        ),
+        cacheTtlMs: desc(
+          schema.number().min(0).max(3600000).default(300000),
+          'LRU 缓存有效期毫秒数（默认 5 分钟）',
+        ),
+        injectPromptGuide: desc(
+          schema.boolean().default(true),
+          '向系统提示注入精简路由说明（KV-cache 安全）',
+        ),
+      })
+      .default({}),
+    lean4Bridge: schema
+      .object({
+        leanBin: desc(
+          schema.string().default(''),
+          '可选：官方 lean 可执行文件路径（留空自动探测 PATH / ~/.elan/bin）',
+        ),
+        lakeBin: desc(
+          schema.string().default(''),
+          '可选：官方 lake 可执行文件路径（留空自动探测 PATH / ~/.elan/bin）',
+        ),
+        elanBin: desc(
+          schema.string().default(''),
+          '可选：官方 elan 可执行文件路径（留空自动探测 PATH / ~/.elan/bin）',
+        ),
+        defaultProjectDir: desc(
+          schema.string().default(''),
+          '可选：默认 Lean 4 / Lake / Mathlib 工程根目录（含 lakefile.toml / lakefile.lean）',
+        ),
+      })
+      .default({}),
+  })
+}
+
+export const Config = buildConfigSchema(z)
+
+export function normalizeConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const svc = src.mcpService && typeof src.mcpService === 'object' ? src.mcpService : {}
+  const cache = src.cacheAndTokens && typeof src.cacheAndTokens === 'object' ? src.cacheAndTokens : {}
+  const lean = src.lean4Bridge && typeof src.lean4Bridge === 'object' ? src.lean4Bridge : {}
+  const num = (v, min, max, fallback) => {
+    const n = Number(v)
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback
+  }
+  return {
+    binaryPath:
+      typeof src.binaryPath === 'string' && src.binaryPath.trim()
+        ? src.binaryPath.trim()
+        : 'F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe',
+    workers: Math.trunc(num(svc.workers ?? src.workers, 1, 16, 4)),
+    defaultTimeoutMs: Math.trunc(num(svc.defaultTimeoutMs ?? src.defaultTimeoutMs, 100, 120000, 10000)),
+    eagerWarmup: typeof (svc.eagerWarmup ?? src.eagerWarmup) === 'boolean' ? (svc.eagerWarmup ?? src.eagerWarmup) : false,
+    idleShutdownMs: Math.trunc(num(svc.idleShutdownMs ?? src.idleShutdownMs, 0, 3600000, 300000)),
+    compactDefault:
+      typeof (cache.compactDefault ?? src.compactDefault) === 'boolean'
+        ? (cache.compactDefault ?? src.compactDefault)
+        : true,
+    cacheMaxEntries: Math.trunc(num(cache.cacheMaxEntries ?? src.cacheMaxEntries, 0, 2048, 256)),
+    cacheTtlMs: Math.trunc(num(cache.cacheTtlMs ?? src.cacheTtlMs, 0, 3600000, 300000)),
+    injectPromptGuide:
+      typeof (cache.injectPromptGuide ?? src.injectPromptGuide) === 'boolean'
+        ? (cache.injectPromptGuide ?? src.injectPromptGuide)
+        : true,
+    leanBin: typeof lean.leanBin === 'string' ? lean.leanBin.trim() : '',
+    lakeBin: typeof lean.lakeBin === 'string' ? lean.lakeBin.trim() : '',
+    elanBin: typeof lean.elanBin === 'string' ? lean.elanBin.trim() : '',
+    defaultProjectDir: typeof lean.defaultProjectDir === 'string' ? lean.defaultProjectDir.trim() : '',
+  }
+}
 
 const PROMPT_GUIDE = `## QuantumMath Fast Path (\`dsh-quantummath-fast\`)
 When computing math, symbolic algebra/calculus, linear algebra, statistics, formal verification, Lean 4 proofs & Lake/Mathlib bridge, AI/DL/RL/Causal/NN-Verify (\`deep_learning_math\`, \`rl_control_ai\`, \`bayesian_causal_ai\`, \`nn_verify\`), quantum math, finance, crypto, ML, OR, geometry, physics, or bio/chem:
@@ -73,17 +192,7 @@ function formatEvalLine(res) {
 }
 
 export function apply(ctx, rawConfig) {
-  const config = {
-    binaryPath: 'F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe',
-    defaultTimeoutMs: 10000,
-    cacheMaxEntries: 256,
-    cacheTtlMs: 300000,
-    idleShutdownMs: 300000,
-    compactDefault: true,
-    injectPromptGuide: true,
-    eagerWarmup: false,
-    ...(rawConfig || {}),
-  }
+  const config = normalizeConfig(rawConfig)
 
   const client = new QuantumMathFastClient(config)
 

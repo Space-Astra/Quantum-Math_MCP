@@ -74,11 +74,16 @@ export function compactPayload(payload, hasImage = false) {
 export class QuantumMathFastClient {
   constructor(options = {}) {
     this.binaryPath = String(options.binaryPath || 'F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe')
+    this.workers = Math.min(Math.max(Math.trunc(Number(options.workers) || 4), 1), 16)
     this.defaultTimeoutMs = Math.min(Math.max(Number(options.defaultTimeoutMs) || 10000, 100), 120000)
     this.cacheMaxEntries = Math.max(Number(options.cacheMaxEntries ?? 256) || 0, 0)
     this.cacheTtlMs = Math.max(Number(options.cacheTtlMs ?? 300000) || 0, 0)
     this.idleShutdownMs = Math.max(Number(options.idleShutdownMs ?? 300000) || 0, 0)
     this.compactDefault = options.compactDefault !== false
+    this.leanBin = typeof options.leanBin === 'string' ? options.leanBin.trim() : ''
+    this.lakeBin = typeof options.lakeBin === 'string' ? options.lakeBin.trim() : ''
+    this.elanBin = typeof options.elanBin === 'string' ? options.elanBin.trim() : ''
+    this.defaultProjectDir = typeof options.defaultProjectDir === 'string' ? options.defaultProjectDir.trim() : ''
 
     this.proc = null
     this.buf = ''
@@ -200,10 +205,17 @@ export class QuantumMathFastClient {
     this.buf = ''
     this.stderrTail = ''
 
+    const childEnv = {
+      ...process.env,
+      QMATH_WORKERS: String(this.workers),
+    }
+    if (this.leanBin) childEnv.QMATH_LEAN_BIN = this.leanBin
+    if (this.lakeBin) childEnv.QMATH_LAKE_BIN = this.lakeBin
+    if (this.elanBin) childEnv.QMATH_ELAN_BIN = this.elanBin
     const proc = spawn(this.binaryPath, [], {
       cwd: dirname(this.binaryPath),
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, QMATH_WORKERS: process.env.QMATH_WORKERS || '4' },
+      env: childEnv,
       windowsHide: true,
     })
     this.proc = proc
@@ -344,7 +356,10 @@ export class QuantumMathFastClient {
       }
     }
 
-    // Pass timeout_ms down to Rust cooperative deadline guard
+    // Pass default Lean 4 project_dir & timeout_ms down to Rust cooperative deadline guard
+    if (tool === 'lean_prove' && this.defaultProjectDir && args.project_dir === undefined) {
+      args.project_dir = this.defaultProjectDir
+    }
     if (args.timeout_ms === undefined) {
       args.timeout_ms = timeoutMs
     }
@@ -542,6 +557,7 @@ export class QuantumMathFastClient {
       binaryPath: this.binaryPath,
       binaryExists: existsSync(this.binaryPath),
       toolCount: this.toolCount,
+      workers: this.workers,
       uptimeSec: this.startedAt ? Number(((Date.now() - this.startedAt) / 1000).toFixed(1)) : 0,
       respawns: this.respawns,
       idleShutdownMs: this.idleShutdownMs,

@@ -3,3 +3,4 @@ plots_output/
 .DS_Store
 Thumbs.db
 *.pdb
+crates/qmath-mcp/ui-config/node_modules/

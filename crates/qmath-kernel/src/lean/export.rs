@@ -12,9 +12,11 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use parking_lot::RwLock;
 use serde_json::{Value, json};
 
 use crate::lean::tactics::ProofState;
@@ -23,6 +25,40 @@ use crate::safety::{MathError, MathResult};
 const DEFAULT_LEAN_TOOLCHAIN: &str = "leanprover/lean4:v4.14.0";
 const DEFAULT_MATHLIB_REV: &str = "v4.14.0";
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
+
+/// Runtime overrides for Lean 4 toolchain discovery (configurable live from MCP config UI, zero `unsafe`).
+#[derive(Debug, Clone, Default)]
+pub struct LeanRuntimeOverrides {
+    pub lean_bin: Option<String>,
+    pub lake_bin: Option<String>,
+    pub elan_bin: Option<String>,
+    pub default_project_dir: Option<String>,
+}
+
+fn lean_overrides_cell() -> &'static RwLock<LeanRuntimeOverrides> {
+    static CELL: OnceLock<RwLock<LeanRuntimeOverrides>> = OnceLock::new();
+    CELL.get_or_init(|| RwLock::new(LeanRuntimeOverrides::default()))
+}
+
+fn clean_opt(opt: Option<String>) -> Option<String> {
+    opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Update process-wide Lean 4 binary/project runtime overrides safely.
+pub fn set_lean_runtime_overrides(overrides: LeanRuntimeOverrides) {
+    let mut guard = lean_overrides_cell().write();
+    *guard = LeanRuntimeOverrides {
+        lean_bin: clean_opt(overrides.lean_bin),
+        lake_bin: clean_opt(overrides.lake_bin),
+        elan_bin: clean_opt(overrides.elan_bin),
+        default_project_dir: clean_opt(overrides.default_project_dir),
+    };
+}
+
+/// Read current Lean 4 runtime overrides.
+pub fn get_lean_runtime_overrides() -> LeanRuntimeOverrides {
+    lean_overrides_cell().read().clone()
+}
 
 /// Options for invoking an external Lean 4 / Lake toolchain.
 #[derive(Debug, Clone, Default)]
@@ -66,8 +102,21 @@ fn elan_bin_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Locate a Lean toolchain binary via explicit env override, `PATH`, or standard `elan` bin dirs.
+/// Locate a Lean toolchain binary via runtime override, explicit env override, `PATH`, or standard `elan` bin dirs.
 pub fn find_binary(env_var: &str, name: &str) -> Option<PathBuf> {
+    let ov = get_lean_runtime_overrides();
+    let runtime_path = match env_var {
+        "QMATH_LEAN_BIN" => ov.lean_bin,
+        "QMATH_LAKE_BIN" => ov.lake_bin,
+        "QMATH_ELAN_BIN" => ov.elan_bin,
+        _ => None,
+    };
+    if let Some(rp) = runtime_path {
+        let p = PathBuf::from(rp);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     if let Some(val) = std::env::var_os(env_var) {
         let p = PathBuf::from(val);
         if p.is_file() {
@@ -222,7 +271,11 @@ pub fn detect_lean_toolchain(project_dir: Option<&str>) -> Value {
         .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
         .unwrap_or_default();
 
-    let project = project_dir.map(|d| inspect_lake_project(Path::new(d)));
+    let default_proj = get_lean_runtime_overrides().default_project_dir;
+    let effective_dir = project_dir
+        .filter(|s| !s.trim().is_empty())
+        .or(default_proj.as_deref());
+    let project = effective_dir.map(|d| inspect_lake_project(Path::new(d)));
 
     json!({
         "lean_available": lean_bin.is_some(),
@@ -416,10 +469,13 @@ pub fn run_external_lean4_opts(opts: ExternalLeanOpts<'_>) -> MathResult<Value> 
     let lean_bin = find_binary("QMATH_LEAN_BIN", "lean");
     let lake_bin = find_binary("QMATH_LAKE_BIN", "lake");
 
-    let effective_project: Option<PathBuf> = if let Some(pd) = opts.project_dir {
+    let default_proj = get_lean_runtime_overrides().default_project_dir;
+    let effective_project: Option<PathBuf> = if let Some(pd) = opts.project_dir.filter(|s| !s.trim().is_empty()) {
         Some(PathBuf::from(pd))
+    } else if let Some(fp_root) = opts.file_path.and_then(|fp| find_ancestor_lake_root(Path::new(fp))) {
+        Some(fp_root)
     } else {
-        opts.file_path.and_then(|fp| find_ancestor_lake_root(Path::new(fp)))
+        default_proj.map(PathBuf::from)
     };
     let is_lake_project = effective_project
         .as_deref()

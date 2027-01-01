@@ -29,7 +29,7 @@ powershell -ExecutionPolicy Bypass -File antigravity-plugin\quantummath-fast\scr
 
 - 直接在插件 `mcp_config.json` 中启动 `quantummath-mcp.exe --fast-mcp`（`QMATH_WORKERS=4`），删除旧 Node 代理 `server/` 目录。
 - 自动备份并移除 `%USERPROFILE%\.gemini\config\mcp_config.json` 中重复的独立 `"quantummath"` 条目（保留其他 MCP；如需保留请传 `-KeepStandaloneMcp`）。
-- 仅暴露 4 个紧凑工具：`qm_eval`、`qm_batch`（单轮最多 32 条，支持 `parallel` 与 `pipeline`）、`qm_call`（支持 `include_image: true` 转发 PNG）、`qm_status`（实时基准与缓存统计）。
+- 仅暴露紧凑工具：`qm_eval`、`qm_batch`（单轮最多 32 条，支持 `parallel` 与 `pipeline`）、`qm_call`（支持 `include_image: true` 转发 PNG）、`qm_status`（实时基准与缓存统计），以及 **`qm_config` MCP App 可视化配置页**（可从左侧边栏 / 侧边栏 `+` 菜单 **QuantumMath MCP 配置** 打开，配置持久化到 `${PLUGIN_DATA}/fast_config.json`）。
 
 ### 2. DeepSeek Harness 插件 (`dsh-plugin/dsh-quantummath-fast`)
 
@@ -39,7 +39,7 @@ powershell -ExecutionPolicy Bypass -File dsh-plugin\dsh-quantummath-fast\scripts
 
 - 默认 `eagerWarmup: false`、`idleShutdownMs: 300000`（首次调用才拉起进程，无状态会话空闲 5 分钟后自动回收）。
 - 自动备份并移除 `~/.dsh/profiles/desktop/cordis.patch.yml` 中重复的 `mcp-server-QuantumMath-MCP` 独立条目（保留其他 MCP 与插件；传 `-KeepStandaloneMcp` 可跳过）。
-- 暴露 3 个原生工具（`qm_eval`、`qm_batch`、`qm_call`）与 3 个 0-Token 斜杠命令（`/qm`、`/qm-status`、`/qm-bench`）。
+- 暴露 3 个原生工具（`qm_eval`、`qm_batch`、`qm_call`）、3 个 0-Token 斜杠命令（`/qm`、`/qm-status`、`/qm-bench`）及原生 **DSH 插件设置页**（设置 → 插件 → **QuantumMath Fast**，支持分组配置线程数、超时、懒启动/回收、LRU 缓存与 Lean 4 路径）。
 
 ---
 

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "QuantumMath Fast (Math / Verify / Lean 4)",
+    "description": "40 pure-Rust math, CAS, formal verification, Lean 4 prover, and AI engines: lazy start with idle auto-shutdown and native MCP service configuration UI."
+  }
+}

@@ -20,6 +20,7 @@ This skill pairs with the self-contained `quantummath-fast` plugin, which embeds
 | Any of the 40 specialized domain engines (incl. `math_verify`, `deep_learning_math`, `rl_control_ai`, `bayesian_causal_ai`, `nn_verify`) | `qm_call(tool, operation, args)` | Direct dispatch without reading lazy schemas |
 | Plot requiring inline PNG output | `qm_call(tool="math_plot", ..., include_image=true)` | Forwards raw MCP `image` content block only when requested |
 | Health check, latency metrics, live bench, cache reset | `qm_status` | `{ "bench"?: true, "clear_cache"?: true }` |
+| Open interactive MCP Service Configuration Page | `qm_config` | Side pane / sidebar **QuantumMath MCP 配置** (`ui://quantummath/config.html`, persisted in `${PLUGIN_DATA}`) |
 
 ## 2. Token-Saving & Throughput Rules
 
