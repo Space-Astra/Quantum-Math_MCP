@@ -105,8 +105,9 @@ async function main() {
     const r2 = JSON.parse(await tools.get('qm_eval').execute({ expression: 'Integrate[Sin[x]^2, {x, 0, Pi}]' }))
     assert.equal(r2.ok, true)
     assert.equal(r2.cached, true)
+    assert.equal(r2.session_ref, undefined, 'cache hit must strip stale session_ref')
     assert.ok(r2.wall_ms < 1.0, `cache hit too slow: ${r2.wall_ms} ms`)
-    console.log(`OK   qm_eval miss=${r1.wall_ms} ms -> hit=${r2.wall_ms} ms (exact=${r1.exact})`)
+    console.log(`OK   qm_eval miss=${r1.wall_ms} ms -> hit=${r2.wall_ms} ms (exact=${r1.exact}, session_ref stripped)`)
 
     // 2. qm_batch 6-call parallel burst across 6 domains
     const par = JSON.parse(
@@ -163,6 +164,34 @@ async function main() {
     assert.equal(unk.result.reason, 'conflict_limit')
     assert.equal(unk.result.valid, null)
     console.log(`OK   qm_call smt_bv max_conflicts=1 -> status=${unk.result.status}, reason=${unk.result.reason}`)
+
+    // 4b. Wolfram bracket calls in domain tools + Lean 4 toolchain/dual-verify bridge
+    const lim = JSON.parse(
+      await tools.get('qm_call').execute({
+        tool: 'calculus_limits_series',
+        operation: 'limit',
+        args: { expression: 'Sin[x]/x', variable: 'x', point: 0 },
+      }),
+    )
+    assert.equal(lim.ok, true, JSON.stringify(lim))
+    assert.equal(lim.exact, '1')
+
+    const ls = JSON.parse(
+      await tools.get('qm_call').execute({ tool: 'lean_prove', operation: 'lean_status', args: {} }),
+    )
+    assert.equal(ls.ok, true, JSON.stringify(ls))
+    assert.equal(ls.result.builtin_kernel.ready, true)
+
+    const vw = JSON.parse(
+      await tools.get('qm_call').execute({
+        tool: 'lean_prove',
+        operation: 'verify_with_lean4',
+        args: { script: 'theorem t_ok (P : Prop) (h : P) : P := h' },
+      }),
+    )
+    assert.equal(vw.ok, true, JSON.stringify(vw))
+    assert.equal(vw.result.builtin_valid, true)
+    console.log(`OK   Sin[x]/x limit=${lim.exact}, lean_status.external=${ls.result.lean_available}, verify_with_lean4=${vw.result.status}`)
 
     // 5. Slash commands
     const qmCmd = await commands.get('qm').handler({ rawInput: 'Factor[x^2 - 9]' })

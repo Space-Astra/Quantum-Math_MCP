@@ -49,8 +49,9 @@
   - `verify_ode`：`{ ode, solution, variable?, function?, initial_conditions?: [{x,y,yp?}] }`
   - `verify_eigen`：`{ matrix, eigenvalue, eigenvector }`
   - `verify_calc_chain`：`{ chain / steps, assumptions? }` | `smt_euf` | `lean_auto_prove`
-- **`lean_prove`**（37 策略 + 内建 `inductive`/`structure`/`Prod`/`Sum`/`Option`/`List`/`ite`/`%`/`⟨a,b⟩`/`#reduce`/`#print axioms`）：
-  - `check_script | start_proof | apply_tactic | undo_tactic | proof_state | export_lean4 | check_term | eval_term | auto_prove | search_lemmas | verify_axioms | batch_check | list_theorems | reset_env | run_external_lean`
+- **`lean_prove`**（37 策略 + 内建 `inductive`/`structure`/`Prod`/`Sum`/`Option`/`List`/`ite`/`%`/`⟨a,b⟩`/`#reduce`/`#print axioms` + 真实 `.lean` 前导适配 `import`/`open`/`set_option`/`variable`/`private`/`true`/`false`/`[]`/多行 `calc`）：
+  - `check_script | start_proof | apply_tactic | undo_tactic | proof_state | export_lean4 | check_term | eval_term | auto_prove | search_lemmas | verify_axioms | batch_check | list_theorems | reset_env | run_external_lean | lean_status | check_lean_file | verify_with_lean4 | export_lake_project`
+  - 外部 Lean 4 / Lake / Mathlib 连接：`lean_status`（自动探测 `QMATH_LEAN_BIN` / `PATH` / `~/.elan/bin` 与 Lake/Mathlib 工程）、`run_external_lean`（`project_dir`, `file_path`, `timeout_ms`, `lake_build_target`, 结构化诊断）、`check_lean_file`（`file_path`, `engine`）、`verify_with_lean4`（双检 `builtin_valid` + `external_verified`）、`export_lake_project`（生成 `lean-toolchain`/`lakefile.toml`/`<Name>.lean`）。
   - 新增策略：`norm_num`, `field_simp`, `push_neg`, `by_contra`, `obtain`/`rcases`, `congr`, `cc`, `split_ifs`, `specialize`, `revert`, `clear`, `ring_nf`, `calc`, `exact?`/`apply?`, `aesop`/`auto`
 
 ## D. 高等数学、量子、物理与工程（扩展 6 工具）

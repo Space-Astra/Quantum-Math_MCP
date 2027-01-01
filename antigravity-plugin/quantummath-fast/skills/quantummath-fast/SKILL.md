@@ -28,7 +28,9 @@ adaptive multi-core Rust pool multiplexing, LRU caching, and payload compaction.
 1. **Batch first**: Combine independent sub-questions, cross-domain checks, or parameter sweeps into one `qm_batch` (up to 32 items).
 2. **Stay compact**: Leave `pods: false` and `compact: true` unless step-by-step pods are explicitly requested.
 3. **Bound hard proofs**: Pass explicit `timeout_ms` (e.g. `500`–`3000`) and/or `max_conflicts` for hard `smt_bv` or high-dimensional numerical queries.
-4. **Bypass cache when needed**: Set `nocache: true` to force recomputation. The proxy automatically skips caching `session_manage`, `lean_prove`, `math_plot`, calls with `session`, stateful Wolfram assignments (`=`, `:=`, `%`, `/.`), errors, and `UNKNOWN` results.
+4. **Bypass cache when needed**: Set `nocache: true` to force recomputation. The proxy automatically skips caching `session_manage`, `lean_prove`, `math_plot`, calls with `session`, stateful Wolfram assignments (`=`, `:=`, `%`, `/.`), errors, and `UNKNOWN` results. Cache hits automatically strip stale `session_ref`.
+5. **Expression syntax**: Domain tools accept both standard syntax (`sin(x)/x`) and Wolfram bracket function calls (`Sin[x]/x`, `Exp[-x^2]`, `Sqrt[x]`). Wolfram *commands* (`Integrate[...]`, `Solve[...]`) belong in `qm_eval` / `wolfram_eval`.
+6. **Lean 4 connection (`lean_prove`)**: `check_script` accepts `.lean` preambles (`import`, `open`, `set_option`, `variable`, `private`/`noncomputable`, `true`/`false`, `[]`, multi-line `calc`). External bridge ops: `lean_status`, `run_external_lean` (`project_dir`/`file_path`/`timeout_ms`/`lake_build_target`/structured diagnostics), `check_lean_file`, `verify_with_lean4`, `export_lake_project`. Never report `dual_verified: true` when `external_lean_available` is `false`.
 
 ## 3. Exactness & Honesty Guardrails
 

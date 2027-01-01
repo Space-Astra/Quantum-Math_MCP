@@ -98,8 +98,9 @@ async function main() {
     const r2 = (await callTool('qm_eval', { expression: 'Integrate[Sin[x]^2, {x, 0, Pi}]' })).data
     assert.equal(r2.ok, true)
     assert.equal(r2.cached, true)
+    assert.equal(r2.session_ref, undefined, 'cache hit must strip stale session_ref')
     assert.ok(r2.wall_ms < 1.0, `cache hit too slow: ${r2.wall_ms} ms`)
-    console.log(`OK   qm_eval miss=${r1.wall_ms} ms -> hit=${r2.wall_ms} ms (exact=${r1.exact})`)
+    console.log(`OK   qm_eval miss=${r1.wall_ms} ms -> hit=${r2.wall_ms} ms (exact=${r1.exact}, session_ref stripped)`)
 
     // 3. qm_batch 6-way parallel
     const par = (
@@ -192,6 +193,34 @@ async function main() {
     assert.equal(ap.ok, true, JSON.stringify(ap))
     assert.equal(ap.result.status, 'QED')
     console.log(`OK   qm_call math_verify.verify_ode=${mv.result.status}, lean_prove.auto_prove=${ap.result.status}`)
+
+    // 6b2. Wolfram bracket calls in domain tools + Lean 4 toolchain/dual-verify bridge
+    const lim = (
+      await callTool('qm_call', {
+        tool: 'calculus_limits_series',
+        operation: 'limit',
+        args: { expression: 'Sin[x]/x', variable: 'x', point: 0 },
+      })
+    ).data
+    assert.equal(lim.ok, true, JSON.stringify(lim))
+    assert.equal(lim.exact, '1')
+
+    const ls = (
+      await callTool('qm_call', { tool: 'lean_prove', operation: 'lean_status', args: {} })
+    ).data
+    assert.equal(ls.ok, true, JSON.stringify(ls))
+    assert.equal(ls.result.builtin_kernel.ready, true)
+
+    const vw = (
+      await callTool('qm_call', {
+        tool: 'lean_prove',
+        operation: 'verify_with_lean4',
+        args: { script: 'theorem t_ok (P : Prop) (h : P) : P := h' },
+      })
+    ).data
+    assert.equal(vw.ok, true, JSON.stringify(vw))
+    assert.equal(vw.result.builtin_valid, true)
+    console.log(`OK   Sin[x]/x limit=${lim.exact}, lean_status.external=${ls.result.lean_available}, verify_with_lean4=${vw.result.status}`)
 
     // 6c. qm_call AI tools (37-40): deep_learning_math & nn_verify
     const dl = (

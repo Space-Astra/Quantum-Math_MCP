@@ -1,8 +1,8 @@
 /**
  * dsh-quantummath-fast — DeepSeek Harness Accelerator Plugin for QuantumMath-MCP.
  *
- * Exposes 3 compact native DSH tools (~500 tokens total instead of 35 deferred MCP schemas ≈ 12k),
- * a persistent warm stdio client multiplexing into QuantumMath-MCP's 4-worker Rust pool,
+ * Exposes 3 compact native DSH tools (~500 tokens total instead of 40 deferred MCP schemas ≈ 14k),
+ * a persistent warm stdio client multiplexing into QuantumMath-MCP's adaptive multi-core Rust pool,
  * in-process LRU caching, token-saving compact payloads, 3 zero-token slash commands,
  * and a KV-cache-safe routing guide.
  */
@@ -37,14 +37,14 @@ export const Config = z
   : undefined
 
 const PROMPT_GUIDE = `## QuantumMath Fast Path (\`dsh-quantummath-fast\`)
-When computing math, symbolic algebra/calculus, linear algebra, statistics, formal verification, Lean 4 proofs, quantum math, finance, crypto, ML, OR, geometry, physics, or bio/chem:
+When computing math, symbolic algebra/calculus, linear algebra, statistics, formal verification, Lean 4 proofs & Lake/Mathlib bridge, AI/DL/RL/Causal/NN-Verify (\`deep_learning_math\`, \`rl_control_ai\`, \`bayesian_causal_ai\`, \`nn_verify\`), quantum math, finance, crypto, ML, OR, geometry, physics, or bio/chem:
 - Prefer the 3 compact warm tools over deferred \`QuantumMath-MCP\` MCP search:
   - \`qm_eval\`: single Wolfram / LaTeX / math expression (\`pods: false\` default cuts ~65% tokens).
-  - \`qm_batch\`: run 2-32 calls in **1 LLM turn** (\`mode: "parallel"\` uses the 4-worker Rust pool; \`mode: "pipeline"\` shares a stateful \`session\`).
-  - \`qm_call\`: call any of the 35 domain tools directly (\`tool\`, \`operation\`, \`args\`).
+  - \`qm_batch\`: run 2-32 calls in **1 LLM turn** (\`mode: "parallel"\` uses the adaptive multi-core Rust pool; \`mode: "pipeline"\` shares a stateful \`session\`).
+  - \`qm_call\`: call any of the 40 domain tools directly (\`tool\`, \`operation\`, \`args\`). Domain expressions accept both standard \`sin(x)/x\` and Wolfram bracket calls \`Sin[x]/x\`.
 - Keep \`compact: true\` (default) and inspect \`is_exact\` / \`exact: null\` vs \`approx\`, and \`status: "UNKNOWN"\` with \`reason: "conflict_limit"|"timeout"\` on \`smt_bv\`.
 - Only fall back to direct MCP \`math_plot\` when you need inline PNG image content.
-- Load skill \`quantummath-fast\` when you need the 35-tool parameter cheatsheet or batch recipes.`
+- Load skill \`quantummath-fast\` when you need the 40-tool parameter cheatsheet or batch recipes.`
 
 function makeTool(def) {
   return {

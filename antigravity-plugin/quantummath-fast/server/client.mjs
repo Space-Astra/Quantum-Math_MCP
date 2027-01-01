@@ -314,6 +314,9 @@ export class QuantumMathFastClient {
       if (hit) {
         this.metrics.cacheHits += 1
         this._recordSample(this.metrics.wallSamples, 0.02)
+        const basePayload = wantCompact ? compactPayload(hit.payload, hit.hasImage) : hit.payload
+        const payload = basePayload && typeof basePayload === 'object' ? { ...basePayload } : basePayload
+        if (payload && typeof payload === 'object') delete payload.session_ref
         return {
           ok: true,
           cached: true,
@@ -321,7 +324,7 @@ export class QuantumMathFastClient {
           engineMs: hit.engineMs,
           hasImage: hit.hasImage,
           images: hit.images || [],
-          payload: wantCompact ? compactPayload(hit.payload, hit.hasImage) : hit.payload,
+          payload,
         }
       }
       this.metrics.cacheMisses += 1

@@ -836,6 +836,25 @@ impl Parser {
                     }
                     let canonical_fn = canonicalize_fn_name(&name);
                     Ok(Expr::call(canonical_fn, args))
+                } else if is_known_function(&lower) && matches!(self.peek(), Token::LBracket) {
+                    // Support Wolfram-style bracket function calls like `Sin[x]/x`, `Exp[-x^2]`, `Sqrt[x]`.
+                    self.next(); // consume '['
+                    let mut args = Vec::new();
+                    if !matches!(self.peek(), Token::RBracket) {
+                        loop {
+                            args.push(self.parse_rel()?);
+                            if matches!(self.peek(), Token::Comma) {
+                                self.next();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if !matches!(self.next(), Token::RBracket) {
+                        return Err(MathError::Parse(format!("Expected ']' after arguments to '{name}'.")));
+                    }
+                    let canonical_fn = canonicalize_fn_name(&name);
+                    Ok(Expr::call(canonical_fn, args))
                 } else if is_known_function(&lower) && matches!(self.peek(), Token::Ident(_) | Token::Int(_)) {
                     // Handle space-separated math like `sin x` or `ln 2` from LaTeX!
                     let arg = self.parse_pow()?;

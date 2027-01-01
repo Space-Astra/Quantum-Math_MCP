@@ -205,3 +205,74 @@ fn test_lean4_expanded_mathlib_tactics() {
     let fin = call(&k, "lean_prove", json!({ "operation": "apply_tactic", "proof_session": "upgrade_obtain", "tactic": "exact hp" }));
     assert_eq!(fin["state"]["status"], "QED");
 }
+
+#[test]
+fn test_wolfram_bracket_calls_in_domain_tools() {
+    let k = QuantumMathKernel::new();
+
+    // Limit of Sin[x]/x as x -> 0 == 1
+    let lim = k.dispatch("calculus_limits_series", &json!({
+        "operation": "limit",
+        "expression": "Sin[x]/x",
+        "variable": "x",
+        "point": 0
+    }));
+    assert!(lim.ok, "err: {:?}", lim.error);
+    assert_eq!(lim.exact.as_ref().and_then(Value::as_str), Some("1"));
+
+    // Derivative of Exp[-x^2]
+    let diff = k.dispatch("calculus_diff", &json!({
+        "operation": "derivative",
+        "expression": "Exp[-x^2]",
+        "variable": "x"
+    }));
+    assert!(diff.ok, "err: {:?}", diff.error);
+    let ds = diff.exact.as_ref().and_then(Value::as_str).unwrap();
+    assert!(ds.contains("-2") && ds.contains("e^(-x^2)") && ds.contains('x'), "got {ds}");
+
+    // Integral of Sin[x] + Sqrt[x]
+    let integ = k.dispatch("calculus_integrate", &json!({
+        "operation": "indefinite",
+        "expression": "Sin[x]",
+        "variable": "x"
+    }));
+    assert!(integ.ok, "err: {:?}", integ.error);
+    assert_eq!(integ.exact.as_ref().and_then(Value::as_str), Some("-cos(x)"));
+
+    let sq = k.dispatch("calculus_integrate", &json!({
+        "operation": "definite",
+        "expression": "Sqrt[x]",
+        "variable": "x",
+        "lower": 0,
+        "upper": 4
+    }));
+    assert!(sq.ok, "err: {:?}", sq.error);
+    let sq_exact = sq.exact.as_ref().and_then(Value::as_str).unwrap();
+    assert!(sq_exact == "16/3" || sq_exact == "2*4^(3/2)/3", "got {sq_exact}");
+    if let Some(approx) = sq.approx.as_ref().and_then(Value::as_str).and_then(|s| s.parse::<f64>().ok()) {
+        assert!((approx - 16.0 / 3.0).abs() < 1e-9, "got approx {approx}");
+    }
+
+    // ArcSin[0] canonicalizes to asin(0) and Cos[0] evaluates to 1
+    let asin0 = k.dispatch("algebra_transform", &json!({
+        "operation": "simplify",
+        "expression": "ArcSin[0] + Cos[0]"
+    }));
+    assert!(asin0.ok, "err: {:?}", asin0.error);
+    let as0 = asin0.exact.as_ref().and_then(Value::as_str).unwrap();
+    assert!(as0 == "1" || as0 == "asin(0) + 1", "got {as0}");
+
+    let trig = k.dispatch("algebra_transform", &json!({
+        "operation": "trig_simplify",
+        "expression": "1 - Sin[x]^2"
+    }));
+    assert!(trig.ok, "err: {:?}", trig.error);
+    assert_eq!(trig.exact.as_ref().and_then(Value::as_str), Some("cos(x)^2"));
+
+    // Lists and rectangular matrices remain intact
+    let det = call(&k, "linear_algebra", json!({
+        "operation": "det",
+        "matrix": [[1, 2], [3, 4]]
+    }));
+    assert_eq!(det["exact"], "-2");
+}

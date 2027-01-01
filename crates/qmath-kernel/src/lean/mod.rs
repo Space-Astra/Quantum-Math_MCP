@@ -15,13 +15,17 @@ pub mod tactics;
 pub mod term;
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use parking_lot::RwLock;
 use serde_json::{Value, json};
 
-use crate::lean::export::{export_proof_state_to_lean4, run_external_lean4};
+use crate::lean::export::{
+    ExternalLeanOpts, detect_lean_toolchain, export_proof_state_to_lean4,
+    find_ancestor_lake_root, run_external_lean4_opts, scaffold_lake_project,
+};
 use crate::lean::kernel::LeanEnv;
-use crate::lean::parser::{Decl, TheoremProof, parse_lean_script, parse_lean_term};
+use crate::lean::parser::{Decl, TheoremProof, parse_lean_script, parse_lean_script_with_meta, parse_lean_term};
 use crate::lean::tactics::{ProofState, elaborate_proof_term};
 use crate::lean::term::Term;
 use crate::safety::{MathError, MathResult};
@@ -67,14 +71,25 @@ impl LeanProverManager {
                 Ok(json!({ "reset": true }))
             }
             "run_external_lean" => {
-                let code = params["code"]
-                    .as_str()
-                    .or_else(|| params["script"].as_str())
-                    .ok_or_else(|| MathError::Parse("Provide Lean 4 'code' string.".into()))?;
-                run_external_lean4(code)
+                let code = params["code"].as_str().or_else(|| params["script"].as_str());
+                let file_path = params["file_path"].as_str();
+                let project_dir = params["project_dir"].as_str();
+                let timeout_ms = params["timeout_ms"].as_u64().unwrap_or(15_000);
+                let lake_build_target = params["lake_build_target"].as_str();
+                run_external_lean4_opts(ExternalLeanOpts {
+                    code,
+                    file_path,
+                    project_dir,
+                    timeout_ms,
+                    lake_build_target,
+                })
             }
+            "lean_status" | "detect_toolchain" | "toolchain_status" => self.op_lean_status(params),
+            "check_lean_file" | "verify_file" => self.op_check_lean_file(params),
+            "verify_with_lean4" | "dual_verify" => self.op_verify_with_lean4(params),
+            "export_lake_project" | "scaffold_lake" => self.op_export_lake_project(params),
             _ => Err(MathError::Unsupported(format!(
-                "Unknown lean_prove operation '{op}'. Supported: check_script, start_proof, apply_tactic, undo_tactic, proof_state, export_lean4, check_term, eval_term, auto_prove, search_lemmas, verify_axioms, batch_check, list_theorems, reset_env, run_external_lean."
+                "Unknown lean_prove operation '{op}'. Supported: check_script, start_proof, apply_tactic, undo_tactic, proof_state, export_lean4, check_term, eval_term, auto_prove, search_lemmas, verify_axioms, batch_check, list_theorems, reset_env, run_external_lean, lean_status, check_lean_file, verify_with_lean4, export_lake_project."
             ))),
         }
     }
@@ -92,7 +107,7 @@ impl LeanProverManager {
             LeanEnv::with_prelude()
         };
 
-        let decls = parse_lean_script(script, &env.global_names())?;
+        let (decls, meta) = parse_lean_script_with_meta(script, &env.global_names())?;
         let mut results = Vec::new();
         let mut all_verified = true;
 
@@ -276,11 +291,24 @@ impl LeanProverManager {
             *self.env.write() = env;
         }
 
-        Ok(json!({
+        let mut out = json!({
             "status": if all_verified { "ALL_VERIFIED" } else { "FAILED" },
             "valid": all_verified,
             "declarations": results,
-        }))
+        });
+        if !meta.imports.is_empty()
+            || !meta.opens.is_empty()
+            || !meta.options.is_empty()
+            || !meta.ignored_directives.is_empty()
+        {
+            out["preamble"] = json!({
+                "imports": meta.imports,
+                "opens": meta.opens,
+                "options": meta.options,
+                "ignored_directives": meta.ignored_directives,
+            });
+        }
+        Ok(out)
     }
 
     fn op_start_proof(&self, params: &Value) -> MathResult<Value> {
@@ -538,6 +566,164 @@ impl LeanProverManager {
             "total": items.len(),
             "results": results,
         }))
+    }
+
+    fn op_lean_status(&self, params: &Value) -> MathResult<Value> {
+        let mut status = detect_lean_toolchain(params["project_dir"].as_str());
+        let decl_count = self.env.read().decls.len();
+        status["builtin_kernel"] = json!({
+            "ready": true,
+            "tactics_count": 37,
+            "prelude_declarations": decl_count,
+        });
+        Ok(status)
+    }
+
+    fn op_check_lean_file(&self, params: &Value) -> MathResult<Value> {
+        let file_path = params["file_path"]
+            .as_str()
+            .ok_or_else(|| MathError::Parse("Provide 'file_path' pointing to a .lean file.".into()))?;
+        let path = Path::new(file_path);
+        let meta = std::fs::metadata(path)
+            .map_err(|e| MathError::Eval(format!("Cannot access Lean file '{file_path}': {e}")))?;
+        if !meta.is_file() {
+            return Err(MathError::Parse(format!("Path '{file_path}' is not a regular file.")));
+        }
+        if meta.len() > 1_048_576 {
+            return Err(MathError::Safety("Lean file exceeds 1 MiB limit.".into()));
+        }
+        let detected_proj = params["project_dir"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| find_ancestor_lake_root(path).map(|p| p.display().to_string()));
+        let engine = params["engine"].as_str().unwrap_or("auto").to_lowercase();
+        let timeout_ms = params["timeout_ms"].as_u64().unwrap_or(15_000);
+
+        let builtin = if engine != "external" {
+            let content = std::fs::read_to_string(path)
+                .map_err(|e| MathError::Eval(format!("Failed reading '{file_path}': {e}")))?;
+            Some(self.op_check_script(&json!({ "script": content, "persist": false }))?)
+        } else {
+            None
+        };
+
+        let external = if engine != "builtin" {
+            Some(run_external_lean4_opts(ExternalLeanOpts {
+                file_path: Some(file_path),
+                project_dir: detected_proj.as_deref(),
+                timeout_ms,
+                ..Default::default()
+            })?)
+        } else {
+            None
+        };
+
+        let builtin_valid = builtin.as_ref().and_then(|v| v["valid"].as_bool());
+        let ext_avail = external
+            .as_ref()
+            .and_then(|v| v["external_lean_available"].as_bool())
+            .unwrap_or(false);
+        let ext_verified = external.as_ref().and_then(|v| v["verified"].as_bool());
+        let dual_verified = matches!((builtin_valid, ext_verified), (Some(true), Some(true)));
+
+        Ok(json!({
+            "file_path": file_path,
+            "detected_project_dir": detected_proj,
+            "engine": engine,
+            "builtin_valid": builtin_valid,
+            "external_lean_available": ext_avail,
+            "external_verified": ext_verified,
+            "dual_verified": dual_verified,
+            "builtin": builtin,
+            "external": external,
+        }))
+    }
+
+    fn op_verify_with_lean4(&self, params: &Value) -> MathResult<Value> {
+        let project_dir = params["project_dir"].as_str();
+        let timeout_ms = params["timeout_ms"].as_u64().unwrap_or(15_000);
+        let require_external = params["require_external"].as_bool().unwrap_or(false);
+
+        let (code, builtin_valid, builtin_report): (String, bool, Value) =
+            if let Some(s) = params["script"].as_str().or_else(|| params["code"].as_str()) {
+                let res = self.op_check_script(&json!({ "script": s, "persist": false }))?;
+                let ok = res["valid"].as_bool().unwrap_or(false);
+                (s.to_string(), ok, res)
+            } else {
+                let session = params["proof_session"].as_str().unwrap_or("default");
+                let sessions = self.sessions.read();
+                let state = sessions.get(session).ok_or_else(|| {
+                    MathError::Session(format!(
+                        "No active proof session '{session}'. Provide 'script'/'code' or call start_proof first."
+                    ))
+                })?;
+                let exported = export_proof_state_to_lean4(state);
+                let ok = state.is_complete() && !state.used_sorry;
+                (exported, ok, state.to_json())
+            };
+
+        let external = run_external_lean4_opts(ExternalLeanOpts {
+            code: Some(&code),
+            project_dir,
+            timeout_ms,
+            ..Default::default()
+        })?;
+        let ext_avail = external["external_lean_available"].as_bool().unwrap_or(false);
+        let ext_verified = ext_avail && external["verified"].as_bool().unwrap_or(false);
+
+        let agreement = if !ext_avail {
+            "EXTERNAL_UNAVAILABLE"
+        } else if builtin_valid && ext_verified {
+            "AGREE_VALID"
+        } else if !builtin_valid && !ext_verified {
+            "AGREE_INVALID"
+        } else {
+            "DISAGREE"
+        };
+        let dual_verified = builtin_valid && ext_verified;
+        let status = if require_external && !ext_avail {
+            "EXTERNAL_LEAN_UNAVAILABLE"
+        } else if dual_verified {
+            "DUAL_VERIFIED"
+        } else if !ext_avail && builtin_valid {
+            "BUILTIN_VERIFIED_ONLY"
+        } else {
+            agreement
+        };
+
+        Ok(json!({
+            "status": status,
+            "agreement": agreement,
+            "builtin_valid": builtin_valid,
+            "external_lean_available": ext_avail,
+            "external_verified": ext_avail.then_some(ext_verified),
+            "dual_verified": dual_verified,
+            "lean4_code": code,
+            "builtin": builtin_report,
+            "external": external,
+        }))
+    }
+
+    fn op_export_lake_project(&self, params: &Value) -> MathResult<Value> {
+        let project_name = params["project_name"].as_str().unwrap_or("QuantumProofs");
+        let lean_version = params["lean_version"].as_str();
+        let use_mathlib = params["use_mathlib"].as_bool();
+        let output_dir = params["output_dir"].as_str();
+
+        let code = if let Some(s) = params["script"].as_str().or_else(|| params["code"].as_str()) {
+            s.to_string()
+        } else {
+            let session = params["proof_session"].as_str().unwrap_or("default");
+            let sessions = self.sessions.read();
+            let state = sessions.get(session).ok_or_else(|| {
+                MathError::Session(format!(
+                    "No active proof session '{session}'. Provide 'script'/'code' or call start_proof first."
+                ))
+            })?;
+            export_proof_state_to_lean4(state)
+        };
+
+        scaffold_lake_project(project_name, &code, lean_version, use_mathlib, output_dir)
     }
 }
 

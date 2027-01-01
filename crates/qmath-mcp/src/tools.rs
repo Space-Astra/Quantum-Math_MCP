@@ -577,29 +577,43 @@ pub fn list_tools_json() -> &'static [Value] {
         }),
         json!({
             "name": "lean_prove",
-            "description": "Built-in Pure-Rust Lean 4 Dependent Type Theory Kernel & Interactive Tactic Proof Assistant (inspired by Lean 4 / Mathlib / Pantograph). Supports: (1) `check_script`: verify Lean 4 scripts (`def`, `abbrev`, `axiom`, `inductive`, `structure` with ι-reduction projections, `Prod`/`Sum`/`Option`/`List`, `if-then-else`, `%`, `⟨a, b⟩`, `theorem`/`lemma`/`example` with proof terms or `:= by ...` tactics, `#check`, `#eval`, `#reduce`, `#print axioms`); (2) Interactive Proof REPL (`start_proof`, `apply_tactic`, `undo_tactic`, `proof_state`) with 37 tactics (`intro`/`intros`, `exact`, `apply`, `assumption`, `rfl`, `constructor`, `left`, `right`, `cases`, `induction`, `have`, `use`, `rw`, `simp`, `ring`, `ring_nf`, `linarith`, `omega`, `nlinarith`/`positivity`, `tauto`/`decide`, `bv_decide`, `norm_num`, `field_simp`, `push_neg`, `by_contra`, `obtain`/`rcases`, `congr`, `cc`, `split_ifs`, `specialize`, `revert`, `clear`, `calc`, `exact?`/`apply?`, `aesop`/`auto`, `contradiction`, `exfalso`, `symm`, `trans`, `sorry`); (3) `auto_prove`, `search_lemmas`, `verify_axioms`, `batch_check`, `export_lean4`, `check_term`, `eval_term`, `list_theorems`, `reset_env`, `run_external_lean`.",
+            "description": "Built-in Pure-Rust Lean 4 Dependent Type Theory Kernel, Interactive Tactic Proof Assistant & External Lake/Mathlib Bridge. Supports: (1) `check_script`: verify Lean 4 scripts including real `.lean` preambles (`import`, `open`, `set_option`, `variable`, `private`/`noncomputable`, `true`/`false`, `[]`, multi-line `calc`, `inductive`, `structure`, `#check`, `#eval`, `#reduce`, `#print axioms`); (2) Interactive Proof REPL (`start_proof`, `apply_tactic`, `undo_tactic`, `proof_state`) with 37 tactics; (3) `auto_prove`, `search_lemmas`, `verify_axioms`, `batch_check`, `export_lean4`, `check_term`, `eval_term`, `list_theorems`, `reset_env`; (4) External Lean 4 / Lake / Mathlib bridge: `lean_status`, `run_external_lean` (`project_dir`/`file_path`/`timeout_ms`/`lake_build_target`/structured diagnostics), `check_lean_file`, `verify_with_lean4` (dual-check), and `export_lake_project`.",
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["check_script", "start_proof", "apply_tactic", "undo_tactic", "proof_state", "export_lean4", "check_term", "eval_term", "auto_prove", "search_lemmas", "verify_axioms", "batch_check", "list_theorems", "reset_env", "run_external_lean"]
-                    },
-                    "script": { "type": "string", "description": "Lean 4 script for check_script (supports Unicode ∀ ∃ → ∧ ∨ ¬ ↔ ⟨ ⟩ and ASCII)." },
-                    "code": { "type": "string", "description": "Lean 4 source code for run_external_lean." },
-                    "persist": { "type": "boolean", "description": "Persist verified defs/theorems into global Lean env (default: false)." },
-                    "proof_session": { "type": "string", "description": "Named interactive proof session (default: 'default')." },
-                    "name": { "type": "string", "description": "Theorem/declaration name for start_proof or verify_axioms." },
-                    "goal": { "type": "string", "description": "Lean 4 target proposition for start_proof/auto_prove/search_lemmas." },
-                    "query": { "type": "string", "description": "Search query for search_lemmas." },
-                    "limit": { "type": "integer", "description": "Max lemma hits for search_lemmas." },
-                    "max_depth": { "type": "integer", "description": "Max recursion depth (1..=6) for auto_prove." },
-                    "items": { "type": "array", "description": "List of { id?, script? | goal? } items for batch_check." },
-                    "hypotheses": { "type": "array", "description": "Optional initial hypotheses [{\"name\":\"h\",\"type\":\"x + y <= 10\"}]." },
-                    "tactic": { "type": "string", "description": "Single tactic or ';'-separated tactics for apply_tactic." },
-                    "tactics": { "type": "array", "items": { "type": "string" }, "description": "Ordered tactics list for apply_tactic." },
-                    "term": { "type": "string", "description": "Lean 4 expression/proof term for check_term or eval_term." }
-                },
+                "properties": merge_props(&[
+                    json!({
+                        "operation": {
+                            "type": "string",
+                            "enum": ["check_script", "start_proof", "apply_tactic", "undo_tactic", "proof_state", "export_lean4", "check_term", "eval_term", "auto_prove", "search_lemmas", "verify_axioms", "batch_check", "list_theorems", "reset_env", "run_external_lean", "lean_status", "check_lean_file", "verify_with_lean4", "export_lake_project"]
+                        },
+                        "script": { "type": "string", "description": "Lean 4 script for check_script/verify_with_lean4/export_lake_project." },
+                        "code": { "type": "string", "description": "Lean 4 source code for run_external_lean/verify_with_lean4/export_lake_project." },
+                        "persist": { "type": "boolean", "description": "Persist verified defs/theorems into global Lean env (default: false)." },
+                        "proof_session": { "type": "string", "description": "Named interactive proof session (default: 'default')." },
+                        "name": { "type": "string", "description": "Theorem/declaration name for start_proof or verify_axioms." },
+                        "goal": { "type": "string", "description": "Lean 4 target proposition for start_proof/auto_prove/search_lemmas." },
+                        "query": { "type": "string", "description": "Search query for search_lemmas." },
+                        "limit": { "type": "integer", "description": "Max lemma hits for search_lemmas." },
+                        "max_depth": { "type": "integer", "description": "Max recursion depth (1..=6) for auto_prove." },
+                        "items": { "type": "array", "description": "List of { id?, script? | goal? } items for batch_check." },
+                        "hypotheses": { "type": "array", "description": "Optional initial hypotheses [{\"name\":\"h\",\"type\":\"x + y <= 10\"}]." },
+                        "tactic": { "type": "string", "description": "Single tactic or ';'-separated tactics for apply_tactic." },
+                        "tactics": { "type": "array", "items": { "type": "string" }, "description": "Ordered tactics list for apply_tactic." },
+                        "term": { "type": "string", "description": "Lean 4 expression/proof term for check_term or eval_term." }
+                    }),
+                    json!({
+                        "file_path": { "type": "string", "description": "Path to a .lean file for check_lean_file or run_external_lean." },
+                        "project_dir": { "type": "string", "description": "Optional Lake/Mathlib project root for lean_status/run_external_lean/check_lean_file/verify_with_lean4." },
+                        "timeout_ms": { "type": "integer", "description": "Wall-clock timeout in ms (500..=120000, default 15000) for external Lean/Lake calls." },
+                        "lake_build_target": { "type": "string", "description": "Optional Lake build target name for run_external_lean." },
+                        "engine": { "type": "string", "enum": ["auto", "builtin", "external", "both"], "description": "Verification engine mode for check_lean_file." },
+                        "require_external": { "type": "boolean", "description": "For verify_with_lean4: flag EXTERNAL_LEAN_UNAVAILABLE if external lean is absent." },
+                        "project_name": { "type": "string", "description": "Lake project identifier for export_lake_project (default: 'QuantumProofs')." },
+                        "lean_version": { "type": "string", "description": "Lean 4 toolchain version for export_lake_project (e.g. '4.14.0' or 'leanprover/lean4:v4.14.0')." },
+                        "use_mathlib": { "type": "boolean", "description": "Force Mathlib dependency on/off in export_lake_project (auto-detected if omitted)." },
+                        "output_dir": { "type": "string", "description": "Optional directory to write scaffolded Lake project files (in-memory only if omitted)." }
+                    })
+                ]),
                 "required": ["operation"]
             }
         }),

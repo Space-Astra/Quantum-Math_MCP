@@ -156,3 +156,119 @@ fn test_lean_mathlib_tactics_induction_ring_linarith_omega_nlinarith_tauto() {
     assert_eq!(sorry_res.result.as_ref().unwrap()["status"], "FAILED");
     assert_eq!(sorry_res.result.unwrap()["declarations"][0]["status"], "INCOMPLETE_SORRY");
 }
+
+#[test]
+fn test_lean4_preamble_adaptation_and_external_bridge() {
+    let k = QuantumMathKernel::new();
+
+    // Real Lean 4 `.lean` file preamble: import, open, set_option, variable, private, true/false, [], multi-line calc!
+    let script = r#"
+        import Mathlib
+        open Real
+        set_option linter.unusedVariables false
+        section Demo
+        variable (a b : Real)
+
+        private theorem calc_identity : (a + b) ^ 2 = a ^ 2 + 2 * a * b + b ^ 2 := by
+          calc
+            (a + b) ^ 2 = a ^ 2 + b ^ 2 + 2 * a * b := by ring
+            _ = a ^ 2 + 2 * a * b + b ^ 2 := by ring
+
+        #eval if true then 1 else 2
+        #check []
+        end Demo
+    "#;
+    let res = k.dispatch("lean_prove", &json!({ "operation": "check_script", "script": script }));
+    assert!(res.ok, "err: {:?}", res.error);
+    let r = res.result.unwrap();
+    assert_eq!(r["status"], "ALL_VERIFIED", "res: {r}");
+    assert_eq!(r["preamble"]["imports"], json!(["Mathlib"]));
+    assert_eq!(r["preamble"]["opens"], json!(["Real"]));
+    assert_eq!(r["preamble"]["options"], json!(["linter.unusedVariables false"]));
+    assert_eq!(r["declarations"][0]["status"], "QED");
+    assert_eq!(r["declarations"][1]["value"], "1");
+    assert!(r["declarations"][2]["type"].as_str().unwrap().contains("List"));
+
+    // Structured diagnostic parser handles both <stdin> and Windows drive-letter paths + multi-line messages!
+    let stderr = concat!(
+        "<stdin>:3:2: error: unknown identifier 'foo'\n",
+        "  some continuation detail\n",
+        "F:\\proj\\Main.lean:10:4: warning: unused variable `x`\n",
+        "Main.lean:2:0: info: 42\n"
+    );
+    let diags = qmath_kernel::lean::export::parse_lean_diagnostics(stderr);
+    assert_eq!(diags.len(), 3, "diags: {diags:?}");
+    assert_eq!(diags[0]["file"], "<stdin>");
+    assert_eq!(diags[0]["line"], 3);
+    assert_eq!(diags[0]["col"], 2);
+    assert_eq!(diags[0]["severity"], "error");
+    assert!(diags[0]["message"].as_str().unwrap().contains("continuation detail"));
+    assert_eq!(diags[1]["file"], "F:\\proj\\Main.lean");
+    assert_eq!(diags[1]["line"], 10);
+    assert_eq!(diags[1]["severity"], "warning");
+    assert_eq!(diags[2]["severity"], "info");
+
+    // lean_status reports builtin kernel ready and honest toolchain availability
+    let status = k.dispatch("lean_prove", &json!({ "operation": "lean_status" }));
+    assert!(status.ok, "err: {:?}", status.error);
+    let st = status.result.unwrap();
+    assert_eq!(st["builtin_kernel"]["ready"], true);
+    assert_eq!(st["builtin_kernel"]["tactics_count"], 37);
+    assert!(st["lean_available"].is_boolean());
+    assert!(st["install_guide"]["windows_winget"].is_string());
+
+    // verify_with_lean4 dual-verification returns builtin_valid=true and honest agreement
+    let dv = k.dispatch("lean_prove", &json!({
+        "operation": "verify_with_lean4",
+        "script": "theorem t_ok (P : Prop) (h : P) : P := h"
+    }));
+    assert!(dv.ok, "err: {:?}", dv.error);
+    let dvr = dv.result.unwrap();
+    assert_eq!(dvr["builtin_valid"], true);
+    if dvr["external_lean_available"] == true {
+        assert_eq!(dvr["dual_verified"], true);
+        assert_eq!(dvr["agreement"], "AGREE_VALID");
+    } else {
+        assert_eq!(dvr["dual_verified"], false);
+        assert_eq!(dvr["agreement"], "EXTERNAL_UNAVAILABLE");
+        assert_eq!(dvr["status"], "BUILTIN_VERIFIED_ONLY");
+    }
+
+    // export_lake_project generates lean-toolchain, lakefile.toml, and <Name>.lean (Mathlib & bare)
+    let proj_ml = k.dispatch("lean_prove", &json!({
+        "operation": "export_lake_project",
+        "project_name": "MyProofs",
+        "script": "theorem sq_id (x : Real) : x ^ 2 = x * x := by ring",
+        "lean_version": "4.14.0"
+    }));
+    assert!(proj_ml.ok, "err: {:?}", proj_ml.error);
+    let pm = proj_ml.result.unwrap();
+    assert_eq!(pm["uses_mathlib"], true);
+    assert_eq!(pm["files"]["lean-toolchain"], "leanprover/lean4:v4.14.0\n");
+    assert!(pm["files"]["lakefile.toml"].as_str().unwrap().contains("mathlib4"));
+    assert!(pm["files"]["MyProofs.lean"].as_str().unwrap().contains("import Mathlib"));
+
+    let proj_bare = k.dispatch("lean_prove", &json!({
+        "operation": "export_lake_project",
+        "project_name": "CoreProofs",
+        "script": "theorem id_prop (P : Prop) (h : P) : P := h",
+        "use_mathlib": false
+    }));
+    assert!(proj_bare.ok, "err: {:?}", proj_bare.error);
+    let pb = proj_bare.result.unwrap();
+    assert_eq!(pb["uses_mathlib"], false);
+    assert!(!pb["files"]["lakefile.toml"].as_str().unwrap().contains("mathlib4"));
+
+    // check_lean_file reads & verifies a real .lean file on disk
+    let tmp_path = std::env::temp_dir().join(format!("qmath_lean_test_{}.lean", std::process::id()));
+    std::fs::write(&tmp_path, "theorem file_ok (P Q : Prop) : P ∧ Q → Q ∧ P := by tauto\n").unwrap();
+    let cf = k.dispatch("lean_prove", &json!({
+        "operation": "check_lean_file",
+        "file_path": tmp_path.to_string_lossy().to_string(),
+        "engine": "both"
+    }));
+    let _ = std::fs::remove_file(&tmp_path);
+    assert!(cf.ok, "err: {:?}", cf.error);
+    let cfr = cf.result.unwrap();
+    assert_eq!(cfr["builtin_valid"], true);
+}

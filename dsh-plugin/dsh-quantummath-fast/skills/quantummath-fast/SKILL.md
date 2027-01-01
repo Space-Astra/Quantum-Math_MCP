@@ -24,7 +24,9 @@ description: >-
 1. **先合并，再调用**：遇到多问数学题、跨学科交叉验证或批量数值扫描，一律打包进一次 `qm_batch`（上限 32 条）。
 2. **默认 `pods: false` + `compact: true`**：只有用户明确要求展示分步 Pods / 多种衍生形态时才设 `pods: true`。
 3. **善用 `timeout_ms` 与 `max_conflicts`**：复杂 `smt_bv` 或高维数值求解可显式传较小 `timeout_ms`（如 `3000`）避免拖慢批量任务。
-4. **跳过缓存的场景**：含会话状态、`=` 赋值、`%` 引用、或需要强制重算时传 `nocache: true`（插件已自动跳过 `session_manage`、`lean_prove`、`math_plot` 及带 `session` 的调用）。
+4. **跳过缓存的场景**：含会话状态、`=` 赋值、`%` 引用、或需要强制重算时传 `nocache: true`（插件已自动跳过 `session_manage`、`lean_prove`、`math_plot` 及带 `session` 的调用）。缓存命中时会自动剥离旧快照的 `session_ref`。
+5. **表达式语法**：领域工具同时支持标准函数语法（`sin(x)/x`）和 Wolfram 方括号函数调用（`Sin[x]/x`、`Exp[-x^2]`、`Sqrt[x]`）；Wolfram *命令*（如 `Integrate[...]`、`Solve[...]`）请走 `qm_eval` / `wolfram_eval`。
+6. **Lean 4 适配与连接**：`check_script` 兼容真实 `.lean` 前导语法（`import`/`open`/`set_option`/`variable`/`private`/`true`/`false`/`[]`/多行 `calc`）；新增 `lean_status`、`check_lean_file`、`verify_with_lean4`、`export_lake_project`，以及增强版 `run_external_lean`（`project_dir`/`file_path`/`timeout_ms`/`lake_build_target`/结构化诊断）。若 `external_lean_available: false`，严禁声称 `dual_verified: true`。
 
 ## 3. 精确性与诚实性护栏（必查字段）
 

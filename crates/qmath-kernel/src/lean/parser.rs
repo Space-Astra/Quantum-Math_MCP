@@ -50,6 +50,15 @@ pub enum TheoremProof {
     Tactics(Vec<String>),
 }
 
+/// Real Lean 4 file preamble metadata recorded while adapting `.lean` scripts.
+#[derive(Debug, Clone, Default)]
+pub struct LeanScriptMeta {
+    pub imports: Vec<String>,
+    pub opens: Vec<String>,
+    pub options: Vec<String>,
+    pub ignored_directives: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum LTok {
     Ident(String),
@@ -530,10 +539,11 @@ impl LParser {
     }
 
     fn can_start_atom(&self) -> bool {
-        matches!(
-            self.peek(),
-            LTok::Ident(_) | LTok::Nat(_) | LTok::Prop | LTok::Type | LTok::LParen | LTok::LAngle
-        )
+        match self.peek() {
+            LTok::Ident(_) | LTok::Nat(_) | LTok::Prop | LTok::Type | LTok::LParen | LTok::LAngle => true,
+            LTok::LBracket => matches!(self.toks.get(self.pos + 1), Some(LTok::RBracket)),
+            _ => false,
+        }
     }
 
     fn parse_app(&mut self) -> MathResult<Term> {
@@ -558,10 +568,25 @@ impl LParser {
             }
             LTok::Nat(n) => Ok(Term::NatLit(n)),
             LTok::Ident(s) => {
+                if !self.bound.iter().any(|b| b == &s) {
+                    if s == "true" {
+                        return Ok(Term::Const("Bool.true".into()));
+                    }
+                    if s == "false" {
+                        return Ok(Term::Const("Bool.false".into()));
+                    }
+                }
                 if self.is_global(&s) {
                     Ok(Term::Const(s))
                 } else {
                     Ok(Term::Var(s))
+                }
+            }
+            LTok::LBracket => {
+                if matches!(self.next(), LTok::RBracket) {
+                    Ok(Term::Const("List.nil".into()))
+                } else {
+                    Err(MathError::Parse("Expected ']' for empty list literal '[]'.".into()))
                 }
             }
             LTok::LParen => {
@@ -611,18 +636,37 @@ pub fn parse_lean_term(input: &str, locals: &[String], globals: &[String]) -> Ma
 
 /// Parse a multi-declaration Lean 4 script (`def`, `axiom`, `theorem`/`lemma`/`example` with term or `by ...` tactics, `#check`, `#eval`, `#print`).
 pub fn parse_lean_script(script: &str, existing_globals: &[String]) -> MathResult<Vec<Decl>> {
+    Ok(parse_lean_script_with_meta(script, existing_globals)?.0)
+}
+
+/// Parse a Lean 4 script while recording real Lean 4 preamble directives (`import`, `open`, `set_option`, `variable`, etc.).
+pub fn parse_lean_script_with_meta(script: &str, existing_globals: &[String]) -> MathResult<(Vec<Decl>, LeanScriptMeta)> {
     let cleaned = strip_lean_comments(script);
-    // Split script into top-level declaration blocks cleanly
-    let blocks = split_declarations(&cleaned);
+    let (blocks, meta) = split_declarations_with_meta(&cleaned);
     let mut decls = Vec::new();
     let mut globals = existing_globals.to_vec();
+    let mut section_vars: Vec<(String, Term)> = Vec::new();
 
     for blk in blocks {
         let trimmed = blk.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let decl = parse_single_decl(trimmed, &globals)?;
+        if trimmed == "__QMATH_END_SCOPE__" {
+            section_vars.clear();
+            continue;
+        }
+        if let Some(var_rest) = trimmed.strip_prefix("variable ") {
+            let v_toks = tokenize_lean(var_rest.trim())?;
+            let mut vp = LParser::new(v_toks, globals.clone());
+            let parsed = vp.parse_binders(&[LTok::Eof])?;
+            for (vn, vty) in parsed {
+                section_vars.retain(|(k, _)| k != &vn);
+                section_vars.push((vn, vty));
+            }
+            continue;
+        }
+        let decl = parse_single_decl(trimmed, &globals, &section_vars)?;
         match &decl {
             Decl::Axiom { name, .. } | Decl::Def { name, .. } | Decl::Theorem { name, .. }
                 if !name.is_empty() && name != "_example" =>
@@ -647,22 +691,83 @@ pub fn parse_lean_script(script: &str, existing_globals: &[String]) -> MathResul
         }
         decls.push(decl);
     }
-    Ok(decls)
+    Ok((decls, meta))
 }
 
-fn split_declarations(s: &str) -> Vec<String> {
+fn strip_decl_modifiers(s: &str) -> &str {
+    let mut cur = s.trim_start();
+    loop {
+        if let Some(r) = cur.strip_prefix("private ") {
+            cur = r.trim_start();
+        } else if let Some(r) = cur.strip_prefix("protected ") {
+            cur = r.trim_start();
+        } else if let Some(r) = cur.strip_prefix("noncomputable ") {
+            cur = r.trim_start();
+        } else {
+            break cur;
+        }
+    }
+}
+
+fn split_declarations_with_meta(s: &str) -> (Vec<String>, LeanScriptMeta) {
     let starters = [
         "theorem ", "lemma ", "example ", "def ", "abbrev ", "axiom ",
-        "inductive ", "structure ", "#check ", "#eval ", "#reduce ", "#print ",
+        "inductive ", "structure ", "variable ", "#check ", "#eval ", "#reduce ", "#print ",
     ];
+    let mut meta = LeanScriptMeta::default();
     let mut blocks = Vec::new();
     let mut cur = String::new();
     for line in s.lines() {
         let t = line.trim_start();
-        if t.starts_with("namespace ") || t == "end" || t.starts_with("end ") {
+        let trimmed = t.trim_end();
+        if let Some(rest) = trimmed.strip_prefix("import ") {
+            if !cur.trim().is_empty() {
+                blocks.push(cur);
+                cur = String::new();
+            }
+            meta.imports.push(rest.trim().to_string());
             continue;
         }
-        let starts_new = starters.iter().any(|st| t.starts_with(st));
+        if let Some(rest) = trimmed.strip_prefix("open ") {
+            if !cur.trim().is_empty() {
+                blocks.push(cur);
+                cur = String::new();
+            }
+            meta.opens.push(rest.trim().to_string());
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("set_option ") {
+            if !cur.trim().is_empty() {
+                blocks.push(cur);
+                cur = String::new();
+            }
+            meta.options.push(rest.trim().to_string());
+            continue;
+        }
+        if trimmed.starts_with("universe ")
+            || trimmed == "section"
+            || trimmed.starts_with("section ")
+            || trimmed.starts_with("namespace ")
+            || trimmed.starts_with("attribute ")
+            || trimmed.starts_with("@[")
+        {
+            if !cur.trim().is_empty() {
+                blocks.push(cur);
+                cur = String::new();
+            }
+            meta.ignored_directives.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed == "end" || trimmed.starts_with("end ") {
+            if !cur.trim().is_empty() {
+                blocks.push(cur);
+                cur = String::new();
+            }
+            blocks.push("__QMATH_END_SCOPE__".to_string());
+            continue;
+        }
+        let unmod = strip_decl_modifiers(t);
+        let starts_new = starters.iter().any(|st| unmod.starts_with(st));
         if starts_new && !cur.trim().is_empty() {
             blocks.push(cur);
             cur = String::new();
@@ -673,11 +778,35 @@ fn split_declarations(s: &str) -> Vec<String> {
     if !cur.trim().is_empty() {
         blocks.push(cur);
     }
-    blocks
+    (blocks, meta)
 }
 
-fn parse_single_decl(block: &str, globals: &[String]) -> MathResult<Decl> {
-    let trimmed = block.trim();
+fn prepend_section_vars(
+    section_vars: &[(String, Term)],
+    explicit_params: &mut Vec<(String, Term)>,
+    used_terms: &[&Term],
+) {
+    if section_vars.is_empty() {
+        return;
+    }
+    let mut fvs = std::collections::BTreeSet::new();
+    for t in used_terms {
+        fvs.extend(t.free_vars());
+    }
+    let mut prepended = Vec::new();
+    for (vn, vty) in section_vars {
+        if fvs.contains(vn) && !explicit_params.iter().any(|(pn, _)| pn == vn) {
+            prepended.push((vn.clone(), vty.clone()));
+        }
+    }
+    if !prepended.is_empty() {
+        prepended.append(explicit_params);
+        *explicit_params = prepended;
+    }
+}
+
+fn parse_single_decl(block: &str, globals: &[String], section_vars: &[(String, Term)]) -> MathResult<Decl> {
+    let trimmed = strip_decl_modifiers(block.trim());
     if let Some(rest) = trimmed.strip_prefix("#check ") {
         return Ok(Decl::Check(parse_lean_term(rest, &[], globals)?));
     }
@@ -722,27 +851,39 @@ fn parse_single_decl(block: &str, globals: &[String]) -> MathResult<Decl> {
         other => return Err(MathError::Parse(format!("Expected theorem/lemma/example/def/abbrev/axiom/inductive/structure/#check/#eval/#reduce, got {other:?}."))),
     };
 
-    let params = hp.parse_binders(&[LTok::Colon])?;
+    let mut params = hp.parse_binders(&[LTok::Colon])?;
     if !matches!(hp.next(), LTok::Colon) {
         return Err(MathError::Parse(format!("Expected ':' before return type / goal in '{name}'.")));
     }
     let goal_ty = hp.parse_term()?;
-    let param_names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+    let mut all_param_names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+    for (vn, _) in section_vars {
+        if !all_param_names.contains(vn) {
+            all_param_names.push(vn.clone());
+        }
+    }
 
     match kw {
-        LTok::Axiom => Ok(Decl::Axiom { name, params, ty: goal_ty }),
+        LTok::Axiom => {
+            prepend_section_vars(section_vars, &mut params, &[&goal_ty]);
+            Ok(Decl::Axiom { name, params, ty: goal_ty })
+        }
         LTok::Def | LTok::Abbrev => {
             let body_str = body_opt.ok_or_else(|| MathError::Parse(format!("def '{name}' requires ':= body'.")))?;
-            let body = parse_lean_term(body_str, &param_names, globals)?;
+            let body = parse_lean_term(body_str, &all_param_names, globals)?;
+            prepend_section_vars(section_vars, &mut params, &[&goal_ty, &body]);
             Ok(Decl::Def { name, params, ret_ty: goal_ty, body })
         }
         LTok::Theorem | LTok::Lemma | LTok::Example => {
             let proof_str = body_opt.ok_or_else(|| MathError::Parse(format!("theorem '{name}' requires ':= proof' or ':= by ...'.")))?;
             let proof = if let Some(after_by) = proof_str.strip_prefix("by").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
                 let tactics = split_tactics(after_by);
+                prepend_section_vars(section_vars, &mut params, &[&goal_ty]);
                 TheoremProof::Tactics(tactics)
             } else {
-                TheoremProof::Term(parse_lean_term(proof_str, &param_names, globals)?)
+                let p_term = parse_lean_term(proof_str, &all_param_names, globals)?;
+                prepend_section_vars(section_vars, &mut params, &[&goal_ty, &p_term]);
+                TheoremProof::Term(p_term)
             };
             Ok(Decl::Theorem { name, params, goal: goal_ty, proof })
         }
@@ -750,9 +891,10 @@ fn parse_single_decl(block: &str, globals: &[String]) -> MathResult<Decl> {
     }
 }
 
-/// Split tactic script by `;` or newlines (preserving bracketed arguments like `rw [h1, h2]`).
+/// Split tactic script by `;` or newlines (preserving bracketed arguments like `rw [h1, h2]`),
+/// and coalesce authentic multi-line Lean 4 `calc` blocks into `calc step1 | step2 | ...`.
 pub fn split_tactics(raw: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut lines = Vec::new();
     let mut cur = String::new();
     let mut depth = 0i32;
     for ch in raw.chars() {
@@ -762,7 +904,7 @@ pub fn split_tactics(raw: &str) -> Vec<String> {
             ';' | '\n' if depth <= 0 => {
                 let t = cur.trim().trim_start_matches('·').trim_start_matches('.').trim();
                 if !t.is_empty() {
-                    out.push(t.to_string());
+                    lines.push(t.to_string());
                 }
                 cur.clear();
             }
@@ -771,7 +913,34 @@ pub fn split_tactics(raw: &str) -> Vec<String> {
     }
     let t = cur.trim().trim_start_matches('·').trim_start_matches('.').trim();
     if !t.is_empty() {
-        out.push(t.to_string());
+        lines.push(t.to_string());
+    }
+
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = &lines[i];
+        if line == "calc" || (line.starts_with("calc ") && !line.contains('|')) {
+            let mut steps = Vec::new();
+            if let Some(first) = line.strip_prefix("calc ").map(str::trim).filter(|s| !s.is_empty()) {
+                steps.push(first.to_string());
+            } else if i + 1 < lines.len() && lines[i + 1].contains(":=") {
+                i += 1;
+                steps.push(lines[i].clone());
+            }
+            while i + 1 < lines.len() && lines[i + 1].starts_with("_ ") && lines[i + 1].contains(":=") {
+                i += 1;
+                steps.push(lines[i].clone());
+            }
+            if !steps.is_empty() {
+                out.push(format!("calc {}", steps.join(" | ")));
+            } else {
+                out.push(line.clone());
+            }
+        } else {
+            out.push(line.clone());
+        }
+        i += 1;
     }
     out
 }
