@@ -86,16 +86,14 @@ async function main() {
     },
   }
 
-  const handle = plugin.apply(ctx, { binaryPath, eagerWarmup: true })
+  const handle = plugin.apply(ctx, { binaryPath, eagerWarmup: false, idleShutdownMs: 250 })
+  assert.equal(handle.client.stats().alive, false, 'plugin must start lazily with 0 resident processes')
   console.log(
-    `OK   contracts (${sections.length} section, ${tools.size} tools, ${commands.size} commands${assertSupportedJsonSchema ? ', DSH assertSupportedJsonSchema PASS' : ''})`,
+    `OK   contracts (${sections.length} section, ${tools.size} tools, ${commands.size} commands, lazy=true${assertSupportedJsonSchema ? ', DSH assertSupportedJsonSchema PASS' : ''})`,
   )
 
   try {
-    // Wait for eager warm init
-    await handle.client.ensureReady()
-
-    // 1. qm_eval cold miss -> LRU hit
+    // 1. qm_eval triggers lazy spawn -> LRU hit (session_ref stripped)
     const r1 = JSON.parse(await tools.get('qm_eval').execute({ expression: 'Integrate[Sin[x]^2, {x, 0, Pi}]' }))
     assert.equal(r1.ok, true)
     assert.equal(r1.cached, false)
@@ -205,6 +203,16 @@ async function main() {
     const benchCmd = await commands.get('qm-bench').handler({ rawInput: '' })
     assert.equal(benchCmd.kind, 'success')
     console.log('--- /qm-bench ---\n' + benchCmd.text)
+
+    // 6. Verify idle auto-shutdown releases child process & next call transparently respawns
+    await tools.get('qm_call').execute({ tool: 'session_manage', operation: 'clear', args: { session: 'selftest_pipe' } })
+    await new Promise((r) => setTimeout(r, 450))
+    const idleStats = handle.client.stats()
+    assert.equal(idleStats.alive, false, `expected idle shutdown after 450ms, got alive=${idleStats.alive}`)
+    assert.ok(idleStats.idleShutdowns >= 1, `expected idleShutdowns >= 1, got ${idleStats.idleShutdowns}`)
+    const rAfter = JSON.parse(await tools.get('qm_eval').execute({ expression: '2 + 3', nocache: true }))
+    assert.equal(rAfter.exact, '5')
+    console.log(`OK   idle auto-shutdown (count=${idleStats.idleShutdowns}) -> transparent respawn (2+3=${rAfter.exact})`)
   } finally {
     for (const d of disposers) await d()
   }

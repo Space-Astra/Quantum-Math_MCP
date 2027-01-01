@@ -485,3 +485,106 @@ fn test_mcp_stdio_concurrent_dispatch_no_head_of_line_blocking() {
     drop(stdin);
     let _ = child.wait();
 }
+
+#[test]
+fn test_mcp_stdio_fast_mcp_mode() {
+    let bin = env!("CARGO_BIN_EXE_quantummath-mcp");
+    let mut child = Command::new(bin)
+        .arg("--fast-mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn quantummath-mcp --fast-mcp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    fn send(stdin: &mut std::process::ChildStdin, reader: &mut BufReader<std::process::ChildStdout>, msg: Value) -> Value {
+        writeln!(stdin, "{}", msg).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("valid json-rpc response")
+    }
+
+    let init = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1.0" } }
+    }));
+    assert_eq!(init["result"]["serverInfo"]["name"], "quantummath-fast");
+
+    let tools = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["qm_eval", "qm_batch", "qm_call", "qm_status"]);
+
+    // Miss then cache hit strips stale session_ref
+    let r1_rpc = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "qm_eval", "arguments": { "expression": "Integrate[Sin[x]^2, {x, 0, Pi}]" } }
+    }));
+    let r1: Value = serde_json::from_str(r1_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r1["ok"], true);
+    assert_eq!(r1["cached"], false);
+    assert_eq!(r1["exact"], "pi/2");
+
+    let r2_rpc = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": { "name": "qm_eval", "arguments": { "expression": "Integrate[Sin[x]^2, {x, 0, Pi}]" } }
+    }));
+    let r2: Value = serde_json::from_str(r2_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r2["ok"], true);
+    assert_eq!(r2["cached"], true);
+    assert!(r2.get("session_ref").is_none(), "cache hit must strip session_ref: {r2}");
+
+    // Parallel batch with Sin[x]/x
+    let batch_rpc = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+            "name": "qm_batch",
+            "arguments": {
+                "mode": "parallel",
+                "calls": [
+                    { "id": "lim", "tool": "calculus_limits_series", "operation": "limit", "args": { "expression": "Sin[x]/x", "variable": "x", "point": 0 } },
+                    { "id": "bv64", "tool": "formal_verify", "operation": "smt_bv", "args": { "bit_width": 64, "theorem": "x * y == y * x" } }
+                ]
+            }
+        }
+    }));
+    let batch: Value = serde_json::from_str(batch_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(batch["ok"], true, "{batch}");
+    assert_eq!(batch["results"][0]["data"]["exact"], "1");
+    assert_eq!(batch["results"][1]["data"]["result"]["status"], "PROVED");
+
+    // Status + resources
+    let st_rpc = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": { "name": "qm_status", "arguments": {} }
+    }));
+    let st: Value = serde_json::from_str(st_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(st["stats"]["toolCount"], 40);
+    assert_eq!(st["stats"]["mode"], "native_rust_fast_mcp");
+
+    let res = send(&mut stdin, &mut reader, json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list", "params": {} }));
+    assert_eq!(res["result"]["resources"].as_array().unwrap().len(), 8);
+
+    drop(stdin);
+    let status = child.wait().expect("wait --fast-mcp");
+    assert!(status.success(), "expected clean exit 0, got {status}");
+}

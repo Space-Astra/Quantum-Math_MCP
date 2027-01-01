@@ -1,8 +1,11 @@
 {
   "mcpServers": {
-    "quantummath": {
+    "quantummath-fast": {
       "command": "<path-to-QuantumMath-MCP>/target/release/quantummath-mcp.exe",
-      "args": []
+      "args": ["--fast-mcp"],
+      "env": {
+        "QMATH_WORKERS": "4"
+      }
     }
   }
 }

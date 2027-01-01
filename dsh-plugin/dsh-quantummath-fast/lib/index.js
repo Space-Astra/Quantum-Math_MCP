@@ -9,7 +9,7 @@
 
 import { QuantumMathFastClient } from './client.js'
 
-const VERSION = '1.0.0'
+const VERSION = '1.1.0'
 
 // Optional peer dependency: soft-import so bare Node selftests work outside DSH profile.
 let z = null
@@ -30,9 +30,10 @@ export const Config = z
       defaultTimeoutMs: z.number().min(100).max(120000).default(10000),
       cacheMaxEntries: z.number().min(0).max(2048).default(256),
       cacheTtlMs: z.number().min(0).max(3600000).default(300000),
+      idleShutdownMs: z.number().min(0).max(3600000).default(300000),
       compactDefault: z.boolean().default(true),
       injectPromptGuide: z.boolean().default(true),
-      eagerWarmup: z.boolean().default(true),
+      eagerWarmup: z.boolean().default(false),
     })
   : undefined
 
@@ -43,7 +44,7 @@ When computing math, symbolic algebra/calculus, linear algebra, statistics, form
   - \`qm_batch\`: run 2-32 calls in **1 LLM turn** (\`mode: "parallel"\` uses the adaptive multi-core Rust pool; \`mode: "pipeline"\` shares a stateful \`session\`).
   - \`qm_call\`: call any of the 40 domain tools directly (\`tool\`, \`operation\`, \`args\`). Domain expressions accept both standard \`sin(x)/x\` and Wolfram bracket calls \`Sin[x]/x\`.
 - Keep \`compact: true\` (default) and inspect \`is_exact\` / \`exact: null\` vs \`approx\`, and \`status: "UNKNOWN"\` with \`reason: "conflict_limit"|"timeout"\` on \`smt_bv\`.
-- Only fall back to direct MCP \`math_plot\` when you need inline PNG image content.
+- No standalone \`QuantumMath-MCP\` MCP entry is needed: \`qm_call\` covers all 40 tools including \`math_plot\` (saves PNG/SVG files and accepts \`include_image: true\`).
 - Load skill \`quantummath-fast\` when you need the 40-tool parameter cheatsheet or batch recipes.`
 
 function makeTool(def) {
@@ -77,16 +78,17 @@ export function apply(ctx, rawConfig) {
     defaultTimeoutMs: 10000,
     cacheMaxEntries: 256,
     cacheTtlMs: 300000,
+    idleShutdownMs: 300000,
     compactDefault: true,
     injectPromptGuide: true,
-    eagerWarmup: true,
+    eagerWarmup: false,
     ...(rawConfig || {}),
   }
 
   const client = new QuantumMathFastClient(config)
 
-  // Warm the persistent child process in the background (non-blocking) so first tool call skips cold init.
-  if (config.eagerWarmup !== false) {
+  // Lazy startup by default (0 MB idle until first math call); optional eagerWarmup if configured.
+  if (config.eagerWarmup === true) {
     client.ensureReady().catch(() => {})
   }
 
@@ -192,14 +194,15 @@ export function apply(ctx, rawConfig) {
     makeTool({
       name: 'qm_call',
       description:
-        'Call any of the 35 QuantumMath-MCP domain tools directly via the warm persistent client + LRU cache (skips deferred MCP tool_search). Load skill `quantummath-fast` for the 35-tool parameter cheatsheet.',
+        'Call any of the 40 QuantumMath-MCP domain tools directly via the plugin-integrated lazy client + LRU cache (no standalone MCP needed). Load skill `quantummath-fast` for the 40-tool parameter cheatsheet.',
       parameters: {
         type: 'object',
         properties: {
-          tool: { type: 'string', description: 'Domain tool name (e.g. linear_algebra, formal_verify, crypto_lattice, bio_chem_math).' },
+          tool: { type: 'string', description: 'Domain tool name (e.g. linear_algebra, formal_verify, lean_prove, math_plot, deep_learning_math).' },
           operation: { type: 'string', description: 'Optional operation name merged into args.operation.' },
           args: { type: 'object', description: 'Arguments object for the target tool.' },
           compact: { type: 'boolean', description: 'Strip pods/null fields (default true).' },
+          include_image: { type: 'boolean', description: 'Include PNG base64 metadata when available (e.g. math_plot, default false).' },
           timeout_ms: { type: 'integer', description: 'Optional per-call timeout in ms.' },
           nocache: { type: 'boolean', description: 'Bypass LRU cache.' },
         },
@@ -213,7 +216,11 @@ export function apply(ctx, rawConfig) {
           timeoutMs: args.timeout_ms,
           nocache: Boolean(args.nocache),
         })
-        return JSON.stringify({ cached: res.cached, wall_ms: Number(res.wallMs.toFixed(2)), ...res.payload })
+        const out = { cached: res.cached, wall_ms: Number(res.wallMs.toFixed(2)), ...res.payload }
+        if (args.include_image && Array.isArray(res.images) && res.images.length) {
+          out.images = res.images
+        }
+        return JSON.stringify(out)
       },
     }),
   )
@@ -238,9 +245,9 @@ export function apply(ctx, rawConfig) {
       const s = client.stats()
       const lines = [
         `QuantumMath-MCP Fast Client v${VERSION}`,
-        `- alive: ${s.alive} (pid=${s.pid ?? 'none'}, respawns=${s.respawns}, uptime=${s.uptimeSec}s)`,
+        `- alive: ${s.alive} (pid=${s.pid ?? 'lazy/idle'}, respawns=${s.respawns}, idleShutdowns=${s.idleShutdowns}, uptime=${s.uptimeSec}s)`,
         `- binary: ${s.binaryPath} (${s.binaryExists ? 'ok' : 'MISSING'})`,
-        `- tools: ${s.toolCount ?? 'warming'}`,
+        `- tools: ${s.toolCount ?? 'lazy'}`,
         `- calls: ${s.calls} (errors=${s.errors}, timeouts=${s.timeouts}, pending=${s.pending})`,
         `- cache: ${s.cacheEntries}/${s.cacheMaxEntries} entries, hits=${s.cacheHits}, hitRate=${s.cacheHitRate}%`,
         `- latency: p50=${s.p50WallMs} ms, avgWall=${s.avgWallMs} ms, avgEngine=${s.avgEngineMs} ms`,

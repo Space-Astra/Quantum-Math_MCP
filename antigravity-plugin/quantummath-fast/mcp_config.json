@@ -1,10 +1,10 @@
 {
   "mcpServers": {
     "quantummath-fast": {
-      "command": "node",
-      "args": ["server/mcp-proxy.mjs"],
+      "command": "F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe",
+      "args": ["--fast-mcp"],
       "env": {
-        "QMATH_BIN": "F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe"
+        "QMATH_WORKERS": "4"
       }
     }
   }

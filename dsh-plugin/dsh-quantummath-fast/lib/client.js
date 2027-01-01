@@ -66,7 +66,7 @@ export function compactPayload(payload, hasImage = false) {
   }
   if (hasImage) {
     out.has_image = true
-    out.image_note = 'PNG generated; call direct MCP math_plot if inline ImageContent is needed.'
+    out.image_note = 'PNG generated; pass include_image: true on qm_call or open the returned file path.'
   }
   return out
 }
@@ -77,6 +77,7 @@ export class QuantumMathFastClient {
     this.defaultTimeoutMs = Math.min(Math.max(Number(options.defaultTimeoutMs) || 10000, 100), 120000)
     this.cacheMaxEntries = Math.max(Number(options.cacheMaxEntries ?? 256) || 0, 0)
     this.cacheTtlMs = Math.max(Number(options.cacheTtlMs ?? 300000) || 0, 0)
+    this.idleShutdownMs = Math.max(Number(options.idleShutdownMs ?? 300000) || 0, 0)
     this.compactDefault = options.compactDefault !== false
 
     this.proc = null
@@ -88,9 +89,12 @@ export class QuantumMathFastClient {
     this.startedAt = null
     this.closed = false
     this.respawns = 0
+    this.idleShutdowns = 0
+    this._idleTimer = null
+    this._hasStatefulSession = false
     this.toolCount = null
 
-    /** @type {Map<string, { at: number, payload: any, engineMs: number | null, hasImage: boolean }>} */
+    /** @type {Map<string, { at: number, payload: any, engineMs: number | null, hasImage: boolean, images: any[] }>} */
     this.cache = new Map()
 
     this.metrics = {
@@ -199,6 +203,7 @@ export class QuantumMathFastClient {
     const proc = spawn(this.binaryPath, [], {
       cwd: dirname(this.binaryPath),
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, QMATH_WORKERS: process.env.QMATH_WORKERS || '4' },
       windowsHide: true,
     })
     this.proc = proc
@@ -316,10 +321,27 @@ export class QuantumMathFastClient {
           wallMs: 0.02,
           engineMs: hit.engineMs,
           hasImage: hit.hasImage,
+          images: hit.images || [],
           payload,
         }
       }
       this.metrics.cacheMisses += 1
+    }
+
+    if (this._idleTimer) {
+      clearTimeout(this._idleTimer)
+      this._idleTimer = null
+    }
+    if (
+      tool === 'session_manage' ||
+      (tool === 'lean_prove' && (args.operation === 'start_proof' || args.operation === 'apply_tactic')) ||
+      (args && typeof args === 'object' && args.session)
+    ) {
+      if (tool === 'session_manage' && args.operation === 'clear') {
+        this._hasStatefulSession = false
+      } else {
+        this._hasStatefulSession = true
+      }
     }
 
     // Pass timeout_ms down to Rust cooperative deadline guard
@@ -346,13 +368,15 @@ export class QuantumMathFastClient {
           wallMs,
           engineMs: null,
           hasImage: false,
+          images: [],
           error: msg.error.message || JSON.stringify(msg.error),
           payload: { ok: false, error: msg.error.message || JSON.stringify(msg.error) },
         }
       }
 
       const content = Array.isArray(msg.result?.content) ? msg.result.content : []
-      const hasImage = content.some((c) => c?.type === 'image')
+      const images = content.filter((c) => c?.type === 'image')
+      const hasImage = images.length > 0
       const text = content
         .filter((c) => c?.type === 'text' && typeof c.text === 'string')
         .map((c) => c.text)
@@ -372,7 +396,7 @@ export class QuantumMathFastClient {
       if (!ok) this.metrics.errors += 1
 
       if (cacheKey && ok && this._shouldCacheResponse(payload)) {
-        this._cacheSet(cacheKey, { at: Date.now(), payload, engineMs, hasImage })
+        this._cacheSet(cacheKey, { at: Date.now(), payload, engineMs, hasImage, images })
       }
 
       return {
@@ -381,6 +405,7 @@ export class QuantumMathFastClient {
         wallMs,
         engineMs,
         hasImage,
+        images,
         payload: wantCompact ? compactPayload(payload, hasImage) : payload,
       }
     } catch (err) {
@@ -393,9 +418,12 @@ export class QuantumMathFastClient {
         wallMs,
         engineMs: null,
         hasImage: false,
+        images: [],
         error: err.message,
         payload: { ok: false, error: err.message },
       }
+    } finally {
+      this._scheduleIdleShutdown()
     }
   }
 
@@ -459,6 +487,46 @@ export class QuantumMathFastClient {
     }
   }
 
+  _scheduleIdleShutdown() {
+    if (this._idleTimer) {
+      clearTimeout(this._idleTimer)
+      this._idleTimer = null
+    }
+    if (this.closed || this.idleShutdownMs <= 0 || this._hasStatefulSession || this.pending.size > 0 || !this.proc) {
+      return
+    }
+    this._idleTimer = setTimeout(() => {
+      this._idleTimer = null
+      if (this.closed || this._hasStatefulSession || this.pending.size > 0 || !this.proc) return
+      this._stopIdleChild()
+    }, this.idleShutdownMs)
+    if (typeof this._idleTimer.unref === 'function') this._idleTimer.unref()
+  }
+
+  _stopIdleChild() {
+    const proc = this.proc
+    if (!proc) return
+    this.proc = null
+    this.initPromise = null
+    this.startedAt = null
+    this._hasStatefulSession = false
+    this.idleShutdowns += 1
+    proc.removeAllListeners('exit')
+    try {
+      proc.stdin.end()
+    } catch {
+      /* ignore */
+    }
+    const killTimer = setTimeout(() => {
+      try {
+        proc.kill()
+      } catch {
+        /* ignore */
+      }
+    }, 600)
+    if (typeof killTimer.unref === 'function') killTimer.unref()
+  }
+
   stats() {
     const m = this.metrics
     const lookups = m.cacheHits + m.cacheMisses
@@ -476,6 +544,8 @@ export class QuantumMathFastClient {
       toolCount: this.toolCount,
       uptimeSec: this.startedAt ? Number(((Date.now() - this.startedAt) / 1000).toFixed(1)) : 0,
       respawns: this.respawns,
+      idleShutdownMs: this.idleShutdownMs,
+      idleShutdowns: this.idleShutdowns,
       calls: m.calls,
       errors: m.errors,
       timeouts: m.timeouts,
@@ -519,9 +589,15 @@ export class QuantumMathFastClient {
 
   close() {
     this.closed = true
+    if (this._idleTimer) {
+      clearTimeout(this._idleTimer)
+      this._idleTimer = null
+    }
     const proc = this.proc
     this.proc = null
     this.initPromise = null
+    this.startedAt = null
+    this._hasStatefulSession = false
     this._rejectAllPending('QuantumMathFastClient closed.')
     if (!proc) return Promise.resolve()
     return new Promise((resolve) => {

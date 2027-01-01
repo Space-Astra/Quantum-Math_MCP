@@ -1,8 +1,8 @@
 {
   "name": "quantummath-fast",
   "displayName": "QuantumMath Fast",
-  "version": "1.0.0",
-  "description": "High-speed Antigravity accelerator for QuantumMath-MCP: 4-tool warm-stdio MCP proxy (parallel/pipeline batching, LRU cache, compact payloads), always-on routing rules, and progressive-disclosure math skill.",
+  "version": "1.1.0",
+  "description": "Self-contained Antigravity plugin for QuantumMath-MCP: native Rust --fast-mcp server (zero Node wrapper, 4 compact tools covering all 40 math/CAS/verification/Lean 4/AI engines, LRU cache, batching), always-on routing rules, and math skill.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Space-Astra",

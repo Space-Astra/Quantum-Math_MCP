@@ -2,7 +2,7 @@
 
 When performing mathematics, CAS simplification, symbolic matrices, ODE/PDE solving, formal verification (`smt_bv`/`smt_lra`/`smt_euf`/Hoare/CTL/induction), mathematical claim verification (`math_verify`), Lean 4 proofs (`auto_prove`/37 tactics/`inductive`/`structure`), AI/DL/LLM/RL/Bayesian-Causal/NN-Verification (`deep_learning_math`, `rl_control_ai`, `bayesian_causal_ai`, `nn_verify`), or cross-domain math (finance, crypto, ML, OR, geometry, physics, chemistry):
 
-- **Prefer `ServerName="quantummath-fast_quantummath-fast"`** over reading lazy schemas from `quantummath` (40 tools). Use these 4 compact tools directly via `call_mcp_tool`:
+- **Prefer `ServerName="quantummath-fast_quantummath-fast"`** (the single native Rust `--fast-mcp` server embedded in this plugin; no standalone `quantummath` MCP is required). Use these 4 compact tools directly via `call_mcp_tool`:
   - `qm_eval`: `{ "expression": "...", "session"?: "...", "pods"?: false, "compact"?: true, "timeout_ms"?: 10000, "nocache"?: false }`
   - `qm_batch`: `{ "calls": [{ "id"?: "k", "tool": "...", "operation"?: "...", "args"?: {...}, "nocache"?: false }], "mode"?: "parallel"|"pipeline", "session"?: "...", "stop_on_error"?: false, "compact"?: true, "timeout_ms"?: 10000 }` (max 32 calls)
   - `qm_call`: `{ "tool": "...", "operation"?: "...", "args"?: {...}, "compact"?: true, "include_image"?: false, "timeout_ms"?: 10000, "nocache"?: false }`

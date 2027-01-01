@@ -1,35 +1,30 @@
 /**
- * End-to-end stdio JSON-RPC 2.0 selftest for the Antigravity `quantummath-fast` MCP proxy.
+ * End-to-end stdio JSON-RPC 2.0 selftest for the native Rust `quantummath-mcp --fast-mcp` plugin server.
  *
  * Tests:
- * 1. Handshake (`initialize`) & `tools/list` (exactly 4 tools)
- * 2. `qm_eval` miss -> LRU cache hit (< 1 ms, exact="pi/2", pods stripped)
+ * 1. Handshake (`initialize`) & `tools/list` (exact 4 tools) & `resources/list` (8 guides)
+ * 2. `qm_eval` miss -> LRU cache hit (< 1 ms, exact="pi/2", pods stripped, session_ref stripped)
  * 3. `qm_batch` 6-way parallel burst (incl. 64-bit `x * y == y * x` and symbolic `det`)
  * 4. `qm_batch` 3-step stateful pipeline (`cache_hits === 0`, result "50")
  * 5. `qm_call` 64-bit `x*(y+z)==x*y+x*z` `timeout_ms: 50` -> UNKNOWN / reason="timeout"
  * 6. `qm_call` 32-bit `(x&y)+(x|y)==x+y` `max_conflicts: 1` -> UNKNOWN / reason="conflict_limit"
- * 7. `qm_status` with `bench: true` (respawns === 0, toolCount === 40)
+ * 7. `qm_status` with `bench: true` (mode="native_rust_fast_mcp", respawns === 0, toolCount === 40)
  * 8. Graceful exit on `stdin.end()` within 2s (no orphan child)
  */
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
 import readline from 'node:readline'
-import { fileURLToPath } from 'node:url'
 
-const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
-const PROXY_JS = process.env.QMATH_PROXY_JS || resolve(SCRIPT_DIR, '../server/mcp-proxy.mjs')
 const BIN_PATH = process.env.QMATH_BIN || 'F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe'
 
 async function main() {
-  assert.ok(existsSync(PROXY_JS), `Proxy not found: ${PROXY_JS}`)
   assert.ok(existsSync(BIN_PATH), `Binary not found: ${BIN_PATH}`)
 
-  const child = spawn(process.execPath, [PROXY_JS], {
+  const child = spawn(BIN_PATH, ['--fast-mcp'], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, QMATH_BIN: BIN_PATH },
+    env: { ...process.env, QMATH_WORKERS: '4' },
     windowsHide: true,
   })
 
@@ -86,7 +81,9 @@ async function main() {
     const list = await rpc('tools/list')
     const toolNames = list.result.tools.map((t) => t.name).sort()
     assert.deepEqual(toolNames, ['qm_batch', 'qm_call', 'qm_eval', 'qm_status'])
-    console.log(`OK   tools/list (${toolNames.join(', ')})`)
+    const resList = await rpc('resources/list')
+    assert.equal(resList.result.resources.length, 8, 'expected 8 MCP resources')
+    console.log(`OK   tools/list (${toolNames.join(', ')}), resources=${resList.result.resources.length}`)
 
     // 2. qm_eval miss -> LRU cache hit
     const r1 = (await callTool('qm_eval', { expression: 'Integrate[Sin[x]^2, {x, 0, Pi}]' })).data
@@ -256,6 +253,7 @@ async function main() {
     const st = (await callTool('qm_status', { bench: true })).data
     assert.equal(st.ok, true)
     assert.equal(st.stats.respawns, 0, `unexpected respawns: ${st.stats.respawns}`)
+    assert.equal(st.stats.mode, 'native_rust_fast_mcp')
     assert.equal(st.stats.toolCount, 40, `expected 40 tools, got ${st.stats.toolCount}`)
     console.log(
       `OK   qm_status (alive=${st.stats.alive}, respawns=${st.stats.respawns}, tools=${st.stats.toolCount}, p50=${st.stats.p50WallMs} ms, avgEngine=${st.stats.avgEngineMs} ms, cacheHitRate=${st.stats.cacheHitRate}%)`,

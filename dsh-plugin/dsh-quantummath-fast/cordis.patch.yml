@@ -1,6 +1,6 @@
 # dsh-quantummath-fast — DeepSeek Harness Cordis Bundle Patch
-# Provides a warm persistent stdio client, 3 compact native tools (qm_eval / qm_batch / qm_call),
-# in-process LRU caching, per-call watchdogs, /qm commands, and KV-cache-safe routing guide.
+# Plugin-integrated lazy stdio client (0 MB idle until first call, auto-shutdown after 5 min idle),
+# 3 compact native tools (qm_eval / qm_batch / qm_call covering all 40 tools), LRU cache, and /qm commands.
 - insert:
     - id: dsh-quantummath-fast
       name: 'dsh-quantummath-fast'
@@ -9,6 +9,7 @@
         defaultTimeoutMs: 10000
         cacheMaxEntries: 256
         cacheTtlMs: 300000
+        idleShutdownMs: 300000
         compactDefault: true
         injectPromptGuide: true
-        eagerWarmup: true
+        eagerWarmup: false

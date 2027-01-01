@@ -6,7 +6,7 @@ description: >-
 
 # QuantumMath Fast 调用技能（`dsh-quantummath-fast`）
 
-本技能配合 `dsh-quantummath-fast` 插件，将 **40 个延迟加载的 MCP Schema** 收敛为 **3 个常驻极简原生工具（~500 tokens）**，通过**热常驻 stdio 进程 + 自适应多核并发池复用 + 纯调用 LRU 缓存 + `compact` 输出裁剪**把日常端到端延迟压到 **0.5–2 ms（缓存命中 < 0.05 ms）**。
+本技能配合 `dsh-quantummath-fast` 插件（**无需独立 `QuantumMath-MCP` MCP**），将 **40 个数学/验证/AI 工具**收编进插件内，采用**按需懒启动 + 5 分钟空闲自动退出（默认 0 MB 常驻）+ LRU 缓存 + `compact` 输出裁剪**，日常延迟 **0.5–2 ms（缓存命中 < 0.05 ms）**。
 
 ## 1. 极速路由决策表
 
@@ -16,7 +16,7 @@ description: >-
 | 2 个以上**互相独立**的计算/证明 | `qm_batch(mode="parallel")` | **1 轮 LLM 往返**并发打进 4-worker Rust 池，省去多轮思考等待 |
 | 多步**有状态推导**（定义变量 → 复用 → 求解） | `qm_batch(mode="pipeline", session="...")` | 共享命名会话，顺序执行且跳过缓存避免脏读 |
 | 调用任意 40 个领域工具（含 AI 工具 37–40） | `qm_call(tool, operation, args)` | 直达目标引擎，免去 `tool_search` |
-| 需要**内联 PNG 图片**返回给视觉模型 | 直接调用原生 MCP `math_plot` | `qm_call` 会返回 `has_image: true` 提示，不把 base64 塞进文本 Token |
+| 需要**绘图/内联 PNG 数据** | `qm_call(tool="math_plot", ..., include_image=true)` | 已收编进插件，无需独立 MCP（同时返回本地 PNG/SVG 路径） |
 | 用户只想直接算一眼/看服务健康度 | 斜杠命令 `/qm`、`/qm-status`、`/qm-bench` | **0 LLM Token** |
 
 ## 2. 省 Token 与高吞吐铁律

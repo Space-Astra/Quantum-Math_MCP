@@ -1,21 +1,26 @@
 # QuantumMath Fast (Antigravity Plugin)
 
-Native Antigravity accelerator bundle for **QuantumMath-MCP** (35 pure-Rust math, CAS, formal verification, Lean 4, and cross-domain tools).
+Self-contained, low-resource Antigravity plugin bundle for **QuantumMath-MCP** (40 pure-Rust math, CAS, formal verification, `math_verify`, Lean 4 + Lake/Mathlib bridge, AI/DL/RL/Causal/NN-Verify, and cross-domain tools).
 
 ## What's Inside
 
-- **`mcp_config.json` + `server/`**: Zero-dependency Node.js stdio MCP proxy (`quantummath-fast`) exposing **4 compact tools** backed by a single persistent warm `quantummath-mcp.exe` child process:
-  - `qm_eval` — fast Wolfram/CAS/LaTeX evaluation (`pods: false`, `compact: true` by default, LRU cached)
-  - `qm_batch` — `parallel` (4-worker Rust pool) or stateful `pipeline` (`session`) batching up to 32 calls in one round-trip
-  - `qm_call` — direct dispatch to any of the 35 underlying engines (supports `include_image: true` for `math_plot`)
-  - `qm_status` — live health, latency p50/avg, cache hit rate, optional `bench: true` and `clear_cache: true`
-- **`rules/AGENTS.md`**: Always-on concise routing & exactness rules so Antigravity invokes `quantummath-fast` immediately without probing 35 lazy schemas.
-- **`skills/quantummath-fast/`**: Progressive-disclosure skill with complete 35-tool `operation` cheatsheet and batch recipes.
+- **`mcp_config.json` (Direct Native Rust `--fast-mcp`)**: Launches `quantummath-mcp.exe --fast-mcp` directly inside the plugin — **zero Node.js proxy wrapper** and **no duplicate standalone `quantummath` MCP instance**:
+  - `qm_eval` — fast Wolfram/CAS/LaTeX evaluation (`pods: false`, `compact: true` by default, LRU cached, stale `session_ref` stripped on cache hits)
+  - `qm_batch` — `parallel` (bounded multi-worker Rust pool) or stateful `pipeline` (`session`) batching up to 32 calls in one round-trip
+  - `qm_call` — direct dispatch to all 40 underlying engines (supports `include_image: true` for `math_plot`)
+  - `qm_status` — live health, latency p50/avg, worker count, cache hit rate, optional `bench: true` and `clear_cache: true`
+  - Also serves all 8 MCP Resources and 7 MCP Prompts directly inside the same single process.
+- **`rules/AGENTS.md`**: Always-on concise routing & exactness rules.
+- **`skills/quantummath-fast/`**: Progressive-disclosure skill with complete 40-tool `operation` cheatsheet and batch recipes.
 
-## Install / Update
+## Install / Consolidate Standalone MCP
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File f:\QuantumMath-MCP\antigravity-plugin\quantummath-fast\scripts\install-to-antigravity.ps1
 ```
 
-This copies the plugin to `%USERPROFILE%\.gemini\config\plugins\quantummath-fast\`, writes resolved absolute paths into the installed `mcp_config.json`, and runs `scripts/selftest-mcp.mjs` against the live release binary. It does **not** modify `~/.gemini/config/config.json` or `~/.gemini/config/mcp_config.json`.
+By default, the installer:
+1. Copies the bundle to `%USERPROFILE%\.gemini\config\plugins\quantummath-fast\` (removing any obsolete `server/` Node proxy directory).
+2. Writes `mcp_config.json` pointing directly to `quantummath-mcp.exe --fast-mcp` (`QMATH_WORKERS=4`).
+3. Backs up `%USERPROFILE%\.gemini\config\mcp_config.json` and removes the redundant standalone `"quantummath"` entry (preserving all other MCP entries; pass `-KeepStandaloneMcp` to keep it). It never touches `config.json`.
+4. Runs `scripts/selftest-mcp.mjs` directly against the native Rust `--fast-mcp` binary.

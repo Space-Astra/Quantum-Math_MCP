@@ -3,6 +3,7 @@
 //! Speaks Model Context Protocol (JSON-RPC 2.0) over `stdio` (default), optional Streamable HTTP
 //! (`--http 127.0.0.1:8765`), AND provides direct CLI evaluation (`--eval "..."`, `--list-tools`).
 
+mod fast_mcp;
 mod prompts;
 mod resources;
 mod tools;
@@ -27,7 +28,8 @@ USAGE:
     quantummath-mcp [OPTIONS]
 
 OPTIONS:
-    (no args)               Start MCP JSON-RPC 2.0 server over stdio
+    (no args)               Start full 40-tool MCP JSON-RPC 2.0 server over stdio
+    --fast-mcp              Start compact 4-tool plugin MCP server over stdio (LRU cache + batching)
     --http [ADDR]           Start HTTP JSON-RPC server (default: 127.0.0.1:8765)
     --eval, -e <EXPR>       Evaluate a Wolfram/LaTeX/math expression and print JSON Pods
     --list-tools            Print all MCP tool schemas as JSON
@@ -70,8 +72,27 @@ fn main() {
         return;
     }
 
+    if args.iter().any(|a| a == "--fast-mcp") {
+        let workers = resolve_worker_count();
+        let state = Arc::new(fast_mcp::FastMcpState::new(kernel, workers));
+        fast_mcp::run_fast_stdio_server(state);
+        return;
+    }
+
     // Default: MCP JSON-RPC 2.0 over stdio
     run_stdio_server(kernel);
+}
+
+fn resolve_worker_count() -> usize {
+    if let Ok(s) = std::env::var("QMATH_WORKERS")
+        && let Ok(n) = s.parse::<usize>()
+    {
+        return n.clamp(1, 16);
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 6)
 }
 
 fn handle_jsonrpc_payload(kernel: &QuantumMathKernel, payload: &Value) -> Option<Value> {
@@ -133,7 +154,7 @@ fn handle_jsonrpc(kernel: &QuantumMathKernel, req: &Value) -> Option<Value> {
                         "name": "QuantumMath-MCP",
                         "version": KERNEL_VERSION
                     },
-                    "instructions": "QuantumMath-MCP is a Pure-Rust Wolfram-inspired mathematical computation kernel (35 MCP tools). Prefer `wolfram_eval` for Wolfram Language / LaTeX / quick multi-Pod evaluation, `session_manage` for persistent Mathematica-style variables & functions, domain tools for specialized linear algebra/optimization/statistics/quantum/plotting tasks, `logic_theorem_prover` to verify algebraic identities and derivation steps, `formal_verify` for exact SMT (QF_LRA/QF_LIA/QF_BV), Sturm/SOS inequalities, induction, Hoare WP, and CTL model checking, `lean_prove` for Lean 4 dependent type checking and interactive tactic proofs, expanded math tools (`abstract_algebra`, `tensor_diffgeom`, `game_information`, `signal_control`, `pde_dynamical`), and cross-domain engines (`financial_actuarial`, `crypto_lattice`, `stochastic_processes`, `ml_math`, `operations_research`, `computational_geometry`, `physics_engineering`, `bio_chem_math`)."
+                    "instructions": "QuantumMath-MCP is a Pure-Rust Wolfram-inspired mathematical computation kernel (40 MCP tools). Prefer `wolfram_eval` for Wolfram Language / LaTeX / quick multi-Pod evaluation, `session_manage` for persistent Mathematica-style variables & functions, domain tools for specialized linear algebra/optimization/statistics/quantum/plotting tasks, `logic_theorem_prover` & `math_verify` to verify algebraic identities, integrals, ODEs, eigenpairs and derivation steps, `formal_verify` for exact SMT (QF_LRA/QF_LIA/QF_BV/QF_EUF), Sturm/SOS inequalities, induction, Hoare WP, and CTL model checking, `lean_prove` for Lean 4 dependent type checking (37 tactics + Lake/Mathlib bridge), AI engines (`deep_learning_math`, `rl_control_ai`, `bayesian_causal_ai`, `nn_verify`), expanded math tools (`abstract_algebra`, `tensor_diffgeom`, `game_information`, `signal_control`, `pde_dynamical`), and cross-domain engines (`financial_actuarial`, `crypto_lattice`, `stochastic_processes`, `ml_math`, `operations_research`, `computational_geometry`, `physics_engineering`, `bio_chem_math`)."
                 }
             })
         }
@@ -245,15 +266,7 @@ fn write_stdio_json(stdout: &Arc<Mutex<io::Stdout>>, value: &Value) {
 }
 
 fn run_stdio_server(kernel: Arc<QuantumMathKernel>) {
-    let worker_count: usize = std::env::var("QMATH_WORKERS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4)
-        })
-        .clamp(4, 16);
+    let worker_count = resolve_worker_count();
 
     let stdout = Arc::new(Mutex::new(io::stdout()));
     let (tx, rx) = mpsc::channel::<Value>();

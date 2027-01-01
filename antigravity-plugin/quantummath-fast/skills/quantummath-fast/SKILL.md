@@ -8,9 +8,7 @@ description: >-
 
 # QuantumMath Fast Skill (Antigravity)
 
-This skill pairs with the `quantummath-fast` plugin, which collapses **40 lazy MCP tool schemas**
-into **4 ultra-compact tools** backed by a persistent warm `quantummath-mcp.exe` process,
-adaptive multi-core Rust pool multiplexing, LRU caching, and payload compaction.
+This skill pairs with the self-contained `quantummath-fast` plugin, which embeds **QuantumMath-MCP's native Rust `--fast-mcp` server** directly inside the plugin (zero Node.js wrapper, no separate standalone `quantummath` MCP) and exposes **4 ultra-compact tools** backed by all **40 pure-Rust engines**, LRU caching, payload compaction, and all 8 MCP resource guides.
 
 ## 1. Routing Table (`call_mcp_tool` with `ServerName="quantummath-fast_quantummath-fast"`)
 
