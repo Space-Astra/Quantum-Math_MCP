@@ -2,7 +2,7 @@
   "mcpServers": {
     "quantummath-fast": {
       "command": "F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe",
-      "args": ["--fast-mcp", "--data-dir=${PLUGIN_DATA}"],
+      "args": ["--fast-mcp", "--plugin-root=${PLUGIN_ROOT}", "--data-dir=${PLUGIN_DATA}"],
       "env": {
         "QMATH_WORKERS": "4"
       }

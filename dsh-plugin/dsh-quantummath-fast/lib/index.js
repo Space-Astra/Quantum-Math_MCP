@@ -74,6 +74,10 @@ function buildConfigSchema(schema) {
           schema.number().min(0).max(3600000).default(300000),
           '空闲自动退出毫秒数（0 表示禁用；无状态会话空闲满该时长自动回收进程）',
         ),
+        plotOutputDir: desc(
+          schema.string().default(''),
+          '可选：math_plot 绘图输出目录（留空使用 QMATH_PLOT_DIR 或 plots_output）',
+        ),
       })
       .default({}),
     cacheAndTokens: schema
@@ -139,6 +143,7 @@ export function normalizeConfig(raw) {
     defaultTimeoutMs: Math.trunc(num(svc.defaultTimeoutMs ?? src.defaultTimeoutMs, 100, 120000, 10000)),
     eagerWarmup: typeof (svc.eagerWarmup ?? src.eagerWarmup) === 'boolean' ? (svc.eagerWarmup ?? src.eagerWarmup) : false,
     idleShutdownMs: Math.trunc(num(svc.idleShutdownMs ?? src.idleShutdownMs, 0, 3600000, 300000)),
+    plotOutputDir: typeof (svc.plotOutputDir ?? src.plotOutputDir) === 'string' ? (svc.plotOutputDir ?? src.plotOutputDir).trim() : '',
     compactDefault:
       typeof (cache.compactDefault ?? src.compactDefault) === 'boolean'
         ? (cache.compactDefault ?? src.compactDefault)

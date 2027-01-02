@@ -10,11 +10,12 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use qmath_kernel::QuantumMathKernel;
+use qmath_kernel::engines::plotting::set_plot_output_dir;
 use qmath_kernel::lean::export::{LeanRuntimeOverrides, detect_lean_toolchain, set_lean_runtime_overrides};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -49,6 +50,12 @@ const COMPACT_KEEP_KEYS: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FastMcpConfig {
+    #[serde(default)]
+    pub binary_path: String,
+    #[serde(default)]
+    pub data_dir: String,
+    #[serde(default)]
+    pub plot_output_dir: String,
     pub workers: usize,
     pub default_timeout_ms: u64,
     pub cache_max_entries: usize,
@@ -65,7 +72,7 @@ pub struct FastMcpConfig {
 }
 
 impl FastMcpConfig {
-    fn defaults_from_env(startup_workers: usize) -> Self {
+    fn defaults_from_env(startup_workers: usize, default_binary: &str) -> Self {
         let cache_max_entries = std::env::var("QMATH_CACHE_MAX")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
@@ -81,7 +88,14 @@ impl FastMcpConfig {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(10_000)
             .clamp(100, 120_000);
+        let plot_output_dir = std::env::var("QMATH_PLOT_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         Self {
+            binary_path: default_binary.to_string(),
+            data_dir: String::new(),
+            plot_output_dir,
             workers: startup_workers.clamp(1, 16),
             default_timeout_ms,
             cache_max_entries,
@@ -94,7 +108,16 @@ impl FastMcpConfig {
         }
     }
 
-    fn normalize(&mut self) {
+    fn normalize(&mut self, default_binary: &str) {
+        self.binary_path = self.binary_path.trim().to_string();
+        if self.binary_path.is_empty() {
+            self.binary_path = default_binary.to_string();
+        }
+        self.data_dir = self.data_dir.trim().to_string();
+        if self.data_dir == "${PLUGIN_DATA}" {
+            self.data_dir.clear();
+        }
+        self.plot_output_dir = self.plot_output_dir.trim().to_string();
         self.workers = self.workers.clamp(1, 16);
         self.default_timeout_ms = self.default_timeout_ms.clamp(100, 120_000);
         self.cache_max_entries = self.cache_max_entries.min(2048);
@@ -247,7 +270,10 @@ pub struct FastMcpState {
     pub kernel: Arc<QuantumMathKernel>,
     started_at: Instant,
     startup_workers: usize,
-    config_path: Option<PathBuf>,
+    startup_binary: String,
+    default_data_dir: Option<PathBuf>,
+    plugin_root: Option<PathBuf>,
+    config_path: Mutex<Option<PathBuf>>,
     config: Mutex<FastMcpConfig>,
     cache: Mutex<LruCache>,
     metrics: Mutex<Metrics>,
@@ -262,29 +288,59 @@ struct CallResult {
     payload: Value,
 }
 
+fn read_plugin_mcp_command(plugin_root: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(plugin_root.join("mcp_config.json")).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    val.get("mcpServers")?
+        .get("quantummath-fast")?
+        .get("command")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
 impl FastMcpState {
     pub fn new(
         kernel: Arc<QuantumMathKernel>,
         startup_workers: usize,
         data_dir: Option<PathBuf>,
+        plugin_root: Option<PathBuf>,
     ) -> Self {
-        let config_path = data_dir.map(|d| d.join("fast_config.json"));
-        let mut cfg = FastMcpConfig::defaults_from_env(startup_workers);
-        if let Some(ref p) = config_path
+        let current_exe = std::env::current_exe()
+            .ok()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let default_binary = plugin_root
+            .as_deref()
+            .and_then(read_plugin_mcp_command)
+            .unwrap_or_else(|| current_exe.clone());
+        let initial_cfg_path = data_dir.as_ref().map(|d| d.join("fast_config.json"));
+        let mut cfg = FastMcpConfig::defaults_from_env(startup_workers, &default_binary);
+        if let Some(ref p) = initial_cfg_path
             && p.is_file()
             && let Ok(raw) = std::fs::read_to_string(p)
             && let Ok(mut loaded) = serde_json::from_str::<FastMcpConfig>(&raw)
         {
-            loaded.normalize();
+            loaded.normalize(&default_binary);
             cfg = loaded;
         }
+        let active_cfg_path = if !cfg.data_dir.is_empty() {
+            Some(PathBuf::from(&cfg.data_dir).join("fast_config.json"))
+        } else {
+            initial_cfg_path
+        };
         set_lean_runtime_overrides(cfg.to_lean_overrides());
+        set_plot_output_dir((!cfg.plot_output_dir.is_empty()).then(|| cfg.plot_output_dir.clone()));
         let cache = LruCache::new(cfg.cache_max_entries, Duration::from_millis(cfg.cache_ttl_ms));
         Self {
             kernel,
             started_at: Instant::now(),
             startup_workers: startup_workers.clamp(1, 16),
-            config_path,
+            startup_binary: current_exe,
+            default_data_dir: data_dir,
+            plugin_root,
+            config_path: Mutex::new(active_cfg_path),
             config: Mutex::new(cfg),
             cache: Mutex::new(cache),
             metrics: Mutex::new(Metrics::new()),
@@ -299,34 +355,119 @@ impl FastMcpState {
         self.config
             .lock()
             .map(|c| c.clone())
-            .unwrap_or_else(|_| FastMcpConfig::defaults_from_env(self.startup_workers))
+            .unwrap_or_else(|_| FastMcpConfig::defaults_from_env(self.startup_workers, &self.startup_binary))
+    }
+
+    fn current_config_path(&self) -> Option<PathBuf> {
+        self.config_path.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn plugin_mcp_config_path(&self) -> Option<PathBuf> {
+        self.plugin_root.as_ref().map(|r| r.join("mcp_config.json"))
+    }
+
+    fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating dir '{}': {e}", parent.display()))?;
+        }
+        let tmp_name = format!(
+            "{}.tmp",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("config.json")
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        std::fs::write(&tmp_path, content)
+            .map_err(|e| format!("Failed writing temp file '{}': {e}", tmp_path.display()))?;
+        if let Err(e) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            std::fs::write(path, content)
+                .map_err(|_| format!("Failed saving '{}': {e}", path.display()))?;
+        }
+        Ok(())
     }
 
     fn persist_config(&self, cfg: &FastMcpConfig) -> Result<bool, String> {
-        let Some(ref path) = self.config_path else {
+        let Some(path) = self.current_config_path() else {
             return Ok(false);
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed creating config dir '{}': {e}", parent.display()))?;
-        }
         let json_text = serde_json::to_string_pretty(cfg)
             .map_err(|e| format!("Failed serializing config: {e}"))?;
-        let tmp_path = path.with_extension("json.tmp");
-        std::fs::write(&tmp_path, format!("{json_text}\n"))
-            .map_err(|e| format!("Failed writing temp config '{}': {e}", tmp_path.display()))?;
-        if let Err(e) = std::fs::rename(&tmp_path, path) {
-            // Windows rename may fail if target is temporarily locked; fallback to direct write.
-            let _ = std::fs::remove_file(&tmp_path);
-            std::fs::write(path, format!("{json_text}\n"))
-                .map_err(|_| format!("Failed saving config '{}': {e}", path.display()))?;
+        Self::write_atomic(&path, &format!("{json_text}\n"))?;
+        Ok(true)
+    }
+
+    fn sync_plugin_mcp_config(&self, cfg: &FastMcpConfig) -> Result<bool, String> {
+        let Some(mcp_path) = self.plugin_mcp_config_path() else {
+            return Ok(false);
+        };
+        let mut root_val: Value = if mcp_path.is_file() {
+            let raw = std::fs::read_to_string(&mcp_path)
+                .map_err(|e| format!("Failed reading '{}': {e}", mcp_path.display()))?;
+            serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "mcpServers": {} }))
+        } else {
+            json!({ "mcpServers": {} })
+        };
+        if !root_val.is_object() {
+            root_val = json!({ "mcpServers": {} });
         }
+        let servers = root_val
+            .as_object_mut()
+            .unwrap()
+            .entry("mcpServers".to_string())
+            .or_insert_with(|| json!({}));
+        if !servers.is_object() {
+            *servers = json!({});
+        }
+        let entry = servers
+            .as_object_mut()
+            .unwrap()
+            .entry("quantummath-fast".to_string())
+            .or_insert_with(|| json!({}));
+        if !entry.is_object() {
+            *entry = json!({});
+        }
+        let entry_obj = entry.as_object_mut().unwrap();
+        let data_arg = if cfg.data_dir.is_empty() {
+            "--data-dir=${PLUGIN_DATA}".to_string()
+        } else {
+            format!("--data-dir={}", cfg.data_dir)
+        };
+        entry_obj.insert("command".into(), Value::String(cfg.binary_path.clone()));
+        entry_obj.insert(
+            "args".into(),
+            json!(["--fast-mcp", "--plugin-root=${PLUGIN_ROOT}", data_arg]),
+        );
+        let env_val = entry_obj
+            .entry("env".to_string())
+            .or_insert_with(|| json!({}));
+        if !env_val.is_object() {
+            *env_val = json!({});
+        }
+        let env_obj = env_val.as_object_mut().unwrap();
+        env_obj.insert("QMATH_WORKERS".into(), Value::String(cfg.workers.to_string()));
+        if cfg.plot_output_dir.is_empty() {
+            env_obj.remove("QMATH_PLOT_DIR");
+        } else {
+            env_obj.insert("QMATH_PLOT_DIR".into(), Value::String(cfg.plot_output_dir.clone()));
+        }
+        let serialized = serde_json::to_string_pretty(&root_val)
+            .map_err(|e| format!("Failed serializing mcp_config.json: {e}"))?;
+        Self::write_atomic(&mcp_path, &format!("{serialized}\n"))?;
         Ok(true)
     }
 
     fn save_config(&self, patch: &Value) -> Result<Value, String> {
         let mut cfg = self.current_config();
         if let Some(obj) = patch.as_object() {
+            if let Some(v) = obj.get("binary_path").and_then(Value::as_str) {
+                cfg.binary_path = v.to_string();
+            }
+            if let Some(v) = obj.get("data_dir").and_then(Value::as_str) {
+                cfg.data_dir = v.to_string();
+            }
+            if let Some(v) = obj.get("plot_output_dir").and_then(Value::as_str) {
+                cfg.plot_output_dir = v.to_string();
+            }
             if let Some(v) = obj.get("workers").and_then(Value::as_u64) {
                 cfg.workers = v as usize;
             }
@@ -355,9 +496,37 @@ impl FastMcpState {
                 cfg.default_project_dir = v.to_string();
             }
         }
-        cfg.normalize();
+        cfg.normalize(&self.startup_binary);
 
+        // Validate binary_path before mutating mcp_config.json so we never brick the plugin!
+        if !cfg.binary_path.is_empty() && !Path::new(&cfg.binary_path).is_file() {
+            return Err(format!(
+                "可执行文件不存在：'{}'，请检查路径或通过「浏览…」选择有效文件。",
+                cfg.binary_path
+            ));
+        }
+
+        // Validate & create directories if explicitly configured
+        let new_cfg_path = if !cfg.data_dir.is_empty() {
+            let d = PathBuf::from(&cfg.data_dir);
+            std::fs::create_dir_all(&d)
+                .map_err(|e| format!("无法创建配置/数据目录 '{}': {e}", d.display()))?;
+            Some(d.join("fast_config.json"))
+        } else {
+            self.default_data_dir.as_ref().map(|d| d.join("fast_config.json"))
+        };
+        if !cfg.plot_output_dir.is_empty() {
+            let p = Path::new(&cfg.plot_output_dir);
+            std::fs::create_dir_all(p)
+                .map_err(|e| format!("无法创建绘图输出目录 '{}': {e}", p.display()))?;
+        }
+
+        if let Ok(mut cp) = self.config_path.lock() {
+            *cp = new_cfg_path;
+        }
         let persisted = self.persist_config(&cfg)?;
+        let mcp_config_updated = self.sync_plugin_mcp_config(&cfg)?;
+
         if let Ok(mut guard) = self.config.lock() {
             *guard = cfg.clone();
         }
@@ -365,21 +534,40 @@ impl FastMcpState {
             cache.reconfigure(cfg.cache_max_entries, Duration::from_millis(cfg.cache_ttl_ms));
         }
         set_lean_runtime_overrides(cfg.to_lean_overrides());
+        set_plot_output_dir((!cfg.plot_output_dir.is_empty()).then(|| cfg.plot_output_dir.clone()));
+
+        let mut restart_required_fields: Vec<&'static str> = Vec::new();
+        if !cfg.binary_path.is_empty() && !cfg.binary_path.eq_ignore_ascii_case(&self.startup_binary) {
+            restart_required_fields.push("binary_path");
+        }
+        let default_dir_str = self
+            .default_data_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        if !cfg.data_dir.is_empty() && !cfg.data_dir.eq_ignore_ascii_case(&default_dir_str) {
+            restart_required_fields.push("data_dir");
+        }
+        if cfg.workers != self.startup_workers {
+            restart_required_fields.push("workers");
+        }
 
         let mut snapshot = self.config_snapshot(None);
         snapshot["saved"] = Value::Bool(true);
         snapshot["persisted"] = Value::Bool(persisted);
-        if cfg.workers != self.startup_workers {
+        snapshot["mcp_config_updated"] = Value::Bool(mcp_config_updated);
+        snapshot["restart_required_fields"] = json!(restart_required_fields);
+        if !restart_required_fields.is_empty() {
             snapshot["workers_restart_note"] = Value::String(format!(
-                "qm_batch 并行度已改为 {}；stdio 监听线程 ({}) 刷新 MCP 后更新",
-                cfg.workers, self.startup_workers
+                "已写入 mcp_config.json；{} 需在 MCP Servers 刷新服务后切换生效",
+                restart_required_fields.join(" / ")
             ));
         }
         Ok(snapshot)
     }
 
     fn reset_config(&self) -> Result<Value, String> {
-        let defaults = FastMcpConfig::defaults_from_env(self.startup_workers);
+        let defaults = FastMcpConfig::defaults_from_env(self.startup_workers, &self.startup_binary);
         let patch = serde_json::to_value(defaults).map_err(|e| e.to_string())?;
         self.save_config(&patch)
     }
@@ -391,17 +579,72 @@ impl FastMcpState {
             .filter(|s| !s.is_empty())
             .or((!cfg.default_project_dir.is_empty()).then_some(cfg.default_project_dir.as_str()));
         let lean_status = detect_lean_toolchain(proj);
-        let persisted = self.config_path.as_ref().is_some_and(|p| p.is_file());
+        let cfg_path = self.current_config_path();
+        let persisted = cfg_path.as_ref().is_some_and(|p| p.is_file());
+        let effective_data_dir = if !cfg.data_dir.is_empty() {
+            cfg.data_dir.clone()
+        } else {
+            self.default_data_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        };
+        let effective_plot_dir = if !cfg.plot_output_dir.is_empty() {
+            cfg.plot_output_dir.clone()
+        } else {
+            std::env::var("QMATH_PLOT_DIR").unwrap_or_else(|_| "plots_output".into())
+        };
+        let bin_p = Path::new(&cfg.binary_path);
+        let data_p = Path::new(&effective_data_dir);
+        let plot_p = Path::new(&effective_plot_dir);
+        let proj_p = Path::new(&cfg.default_project_dir);
+        let path_checks = json!({
+            "binary_path": { "exists": bin_p.exists(), "is_file": bin_p.is_file() },
+            "data_dir": {
+                "exists": !effective_data_dir.is_empty() && data_p.exists(),
+                "is_dir": !effective_data_dir.is_empty() && data_p.is_dir(),
+                "effective": effective_data_dir,
+            },
+            "plot_output_dir": {
+                "exists": plot_p.exists(),
+                "is_dir": plot_p.is_dir(),
+                "effective": effective_plot_dir,
+            },
+            "lean_bin": {
+                "configured": !cfg.lean_bin.is_empty(),
+                "exists": !cfg.lean_bin.is_empty() && Path::new(&cfg.lean_bin).exists(),
+                "is_file": !cfg.lean_bin.is_empty() && Path::new(&cfg.lean_bin).is_file(),
+            },
+            "lake_bin": {
+                "configured": !cfg.lake_bin.is_empty(),
+                "exists": !cfg.lake_bin.is_empty() && Path::new(&cfg.lake_bin).exists(),
+                "is_file": !cfg.lake_bin.is_empty() && Path::new(&cfg.lake_bin).is_file(),
+            },
+            "elan_bin": {
+                "configured": !cfg.elan_bin.is_empty(),
+                "exists": !cfg.elan_bin.is_empty() && Path::new(&cfg.elan_bin).exists(),
+                "is_file": !cfg.elan_bin.is_empty() && Path::new(&cfg.elan_bin).is_file(),
+            },
+            "default_project_dir": {
+                "configured": !cfg.default_project_dir.is_empty(),
+                "exists": !cfg.default_project_dir.is_empty() && proj_p.exists(),
+                "is_dir": !cfg.default_project_dir.is_empty() && proj_p.is_dir(),
+                "is_lake_project": !cfg.default_project_dir.is_empty()
+                    && (proj_p.join("lakefile.toml").is_file() || proj_p.join("lakefile.lean").is_file()),
+            },
+        });
         json!({
             "server": {
                 "name": FAST_SERVER_NAME,
                 "version": FAST_SERVER_VERSION,
                 "mode": "native_rust_fast_mcp",
-                "binary_path": std::env::current_exe().ok().map(|p| p.display().to_string()),
+                "binary_path": self.startup_binary,
             },
-            "config_path": self.config_path.as_ref().map(|p| p.display().to_string()),
+            "config_path": cfg_path.as_ref().map(|p| p.display().to_string()),
+            "mcp_config_path": self.plugin_mcp_config_path().map(|p| p.display().to_string()),
             "persisted": persisted,
             "config": cfg,
+            "path_checks": path_checks,
             "stats": self.stats(),
             "lean_status": lean_status,
         })
@@ -841,6 +1084,13 @@ impl FastMcpState {
                 let proj = args.get("project_dir").and_then(Value::as_str);
                 Ok(self.config_snapshot(proj))
             }
+            "browse_fs" => {
+                let p = args.get("path").and_then(Value::as_str);
+                let kind = args.get("kind").and_then(Value::as_str).unwrap_or("file");
+                let ext = args.get("filter_ext").and_then(Value::as_str);
+                let listing = browse_filesystem(p, kind, ext)?;
+                Ok(json!({ "action_result": listing }))
+            }
             "reset_defaults" => self.reset_config(),
             "test_eval" => {
                 let expr = args
@@ -885,6 +1135,118 @@ impl FastMcpState {
             other => Err(format!("Unknown qm_app_action '{other}'.")),
         }
     }
+}
+
+fn list_fs_roots() -> Vec<String> {
+    if cfg!(windows) {
+        let mut drives = Vec::new();
+        for ch in b'A'..=b'Z' {
+            let d = format!("{}:\\", ch as char);
+            if Path::new(&d).exists() {
+                drives.push(d);
+            }
+        }
+        drives
+    } else {
+        vec!["/".to_string()]
+    }
+}
+
+fn browse_filesystem(raw_path: Option<&str>, kind: &str, filter_ext: Option<&str>) -> Result<Value, String> {
+    let drives = list_fs_roots();
+    let trimmed = raw_path.unwrap_or("").trim();
+    if trimmed.is_empty() {
+        let entries: Vec<Value> = drives
+            .iter()
+            .map(|d| json!({ "name": d, "path": d, "is_dir": true, "size": 0 }))
+            .collect();
+        return Ok(json!({
+            "current_path": "",
+            "parent_path": Value::Null,
+            "drives": drives,
+            "entries": entries,
+        }));
+    }
+
+    let mut target = PathBuf::from(trimmed);
+    if target.is_file() {
+        if let Some(p) = target.parent() {
+            target = p.to_path_buf();
+        }
+    } else if !target.exists() {
+        let mut found = None;
+        for anc in target.ancestors().take(12) {
+            if anc.is_dir() {
+                found = Some(anc.to_path_buf());
+                break;
+            }
+        }
+        match found {
+            Some(d) => target = d,
+            None => {
+                let entries: Vec<Value> = drives
+                    .iter()
+                    .map(|d| json!({ "name": d, "path": d, "is_dir": true, "size": 0 }))
+                    .collect();
+                return Ok(json!({
+                    "current_path": "",
+                    "parent_path": Value::Null,
+                    "drives": drives,
+                    "entries": entries,
+                }));
+            }
+        }
+    }
+
+    let ext_lc = filter_ext
+        .map(|s| s.trim().trim_start_matches('*').to_lowercase())
+        .filter(|s| !s.is_empty());
+    let dir_only = kind == "dir";
+
+    let rd = std::fs::read_dir(&target)
+        .map_err(|e| format!("无法读取目录 '{}': {e}", target.display()))?;
+    let mut dirs: Vec<(String, Value)> = Vec::new();
+    let mut files: Vec<(String, Value)> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let is_dir = meta.is_dir();
+        if is_dir {
+            dirs.push((
+                name.to_lowercase(),
+                json!({ "name": name, "path": path.display().to_string(), "is_dir": true, "size": 0 }),
+            ));
+        } else if !dir_only {
+            if let Some(ref ext) = ext_lc
+                && !name.to_lowercase().ends_with(ext)
+            {
+                continue;
+            }
+            files.push((
+                name.to_lowercase(),
+                json!({ "name": name, "path": path.display().to_string(), "is_dir": false, "size": meta.len() }),
+            ));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let entries: Vec<Value> = dirs
+        .into_iter()
+        .chain(files)
+        .take(300)
+        .map(|(_, v)| v)
+        .collect();
+    let parent_path = target.parent().map(|p| Value::String(p.display().to_string())).unwrap_or(Value::Null);
+
+    Ok(json!({
+        "current_path": target.display().to_string(),
+        "parent_path": parent_path,
+        "drives": drives,
+        "entries": entries,
+    }))
 }
 
 fn round2(v: f64) -> f64 {
@@ -1100,13 +1462,16 @@ pub fn fast_tools_json() -> Value {
         },
         {
             "name": "qm_app_action",
-            "description": "App-only endpoint running bench, clear_cache, probe_lean, reset_defaults, or test_eval.",
+            "description": "App-only endpoint running bench, clear_cache, probe_lean, browse_fs, reset_defaults, or test_eval.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["bench", "clear_cache", "probe_lean", "reset_defaults", "test_eval"] },
+                    "action": { "type": "string", "enum": ["bench", "clear_cache", "probe_lean", "browse_fs", "reset_defaults", "test_eval"] },
                     "expression": { "type": "string" },
-                    "project_dir": { "type": "string" }
+                    "project_dir": { "type": "string" },
+                    "path": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["file", "dir"] },
+                    "filter_ext": { "type": "string" }
                 },
                 "required": ["action"]
             },

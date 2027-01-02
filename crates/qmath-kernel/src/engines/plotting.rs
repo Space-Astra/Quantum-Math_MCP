@@ -8,10 +8,31 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use base64::Engine as _;
 use num_complex::Complex64;
+use parking_lot::RwLock;
 use serde_json::{Value, json};
+
+fn plot_dir_override_cell() -> &'static RwLock<Option<PathBuf>> {
+    static CELL: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+    CELL.get_or_init(|| RwLock::new(None))
+}
+
+/// Live runtime override for `math_plot` output directory (zero `unsafe`).
+pub fn set_plot_output_dir(dir: Option<String>) {
+    let mut guard = plot_dir_override_cell().write();
+    *guard = dir
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+}
+
+/// Get the currently configured live `math_plot` output directory override, if any.
+pub fn get_plot_output_dir() -> Option<PathBuf> {
+    plot_dir_override_cell().read().clone()
+}
 
 use crate::cas::parser::parse_expr;
 use crate::safety::{MathError, MathResult};
@@ -170,8 +191,8 @@ fn hsv_to_rgb(h: f64, s: f64, v: f64) -> [u8; 3] {
 }
 
 fn save_plot_files(png_bytes: &[u8], svg: Option<&str>, name_hint: &str) -> (Option<String>, Option<String>) {
-    let primary_dir = std::env::var_os("QMATH_PLOT_DIR")
-        .map(PathBuf::from)
+    let primary_dir = get_plot_output_dir()
+        .or_else(|| std::env::var_os("QMATH_PLOT_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("plots_output"));
     let dir = if fs::create_dir_all(&primary_dir).is_ok() {
         primary_dir

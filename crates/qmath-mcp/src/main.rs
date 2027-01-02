@@ -30,6 +30,7 @@ USAGE:
 OPTIONS:
     (no args)               Start full 40-tool MCP JSON-RPC 2.0 server over stdio
     --fast-mcp              Start compact 4-tool plugin MCP server over stdio (LRU cache + batching + UI config app)
+    --plugin-root <DIR>     Plugin root directory containing `mcp_config.json` (synced on path saves)
     --data-dir <DIR>        Persistent directory for fast-mcp config (`fast_config.json`)
     --http [ADDR]           Start HTTP JSON-RPC server (default: 127.0.0.1:8765)
     --eval, -e <EXPR>       Evaluate a Wolfram/LaTeX/math expression and print JSON Pods
@@ -76,7 +77,8 @@ fn main() {
     if args.iter().any(|a| a == "--fast-mcp") {
         let workers = resolve_worker_count();
         let data_dir = parse_data_dir(&args);
-        let state = Arc::new(fast_mcp::FastMcpState::new(kernel, workers, data_dir));
+        let plugin_root = parse_plugin_root(&args);
+        let state = Arc::new(fast_mcp::FastMcpState::new(kernel, workers, data_dir, plugin_root));
         fast_mcp::run_fast_stdio_server(state);
         return;
     }
@@ -106,6 +108,43 @@ fn parse_data_dir(args: &[String]) -> Option<std::path::PathBuf> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && !s.contains("${PLUGIN_DATA}"))
         .map(std::path::PathBuf::from)
+}
+
+fn parse_plugin_root(args: &[String]) -> Option<std::path::PathBuf> {
+    for (i, arg) in args.iter().enumerate() {
+        if let Some(val) = arg.strip_prefix("--plugin-root=") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && !trimmed.contains("${PLUGIN_ROOT}") {
+                return Some(std::path::PathBuf::from(trimmed));
+            }
+        } else if arg == "--plugin-root"
+            && let Some(val) = args.get(i + 1)
+        {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && !trimmed.contains("${PLUGIN_ROOT}") {
+                return Some(std::path::PathBuf::from(trimmed));
+            }
+        }
+    }
+    if let Some(env_root) = std::env::var("QMATH_PLUGIN_ROOT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.contains("${PLUGIN_ROOT}"))
+    {
+        return Some(std::path::PathBuf::from(env_root));
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    if let Some(h) = home {
+        let cand = std::path::PathBuf::from(h)
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("quantummath-fast");
+        if cand.join("mcp_config.json").is_file() {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn resolve_worker_count() -> usize {

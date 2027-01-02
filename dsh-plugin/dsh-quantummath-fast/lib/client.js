@@ -80,6 +80,7 @@ export class QuantumMathFastClient {
     this.cacheTtlMs = Math.max(Number(options.cacheTtlMs ?? 300000) || 0, 0)
     this.idleShutdownMs = Math.max(Number(options.idleShutdownMs ?? 300000) || 0, 0)
     this.compactDefault = options.compactDefault !== false
+    this.plotOutputDir = typeof options.plotOutputDir === 'string' ? options.plotOutputDir.trim() : ''
     this.leanBin = typeof options.leanBin === 'string' ? options.leanBin.trim() : ''
     this.lakeBin = typeof options.lakeBin === 'string' ? options.lakeBin.trim() : ''
     this.elanBin = typeof options.elanBin === 'string' ? options.elanBin.trim() : ''
@@ -209,6 +210,7 @@ export class QuantumMathFastClient {
       ...process.env,
       QMATH_WORKERS: String(this.workers),
     }
+    if (this.plotOutputDir) childEnv.QMATH_PLOT_DIR = this.plotOutputDir
     if (this.leanBin) childEnv.QMATH_LEAN_BIN = this.leanBin
     if (this.lakeBin) childEnv.QMATH_LAKE_BIN = this.lakeBin
     if (this.elanBin) childEnv.QMATH_ELAN_BIN = this.elanBin

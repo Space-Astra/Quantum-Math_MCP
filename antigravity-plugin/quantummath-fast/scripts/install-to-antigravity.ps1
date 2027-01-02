@@ -41,7 +41,7 @@ $McpCfg = [ordered]@{
   mcpServers = [ordered]@{
     'quantummath-fast' = [ordered]@{
       command = $Binary
-      args    = @('--fast-mcp', '--data-dir=${PLUGIN_DATA}')
+      args    = @('--fast-mcp', '--plugin-root=${PLUGIN_ROOT}', '--data-dir=${PLUGIN_DATA}')
       env     = [ordered]@{
         QMATH_WORKERS = '4'
       }

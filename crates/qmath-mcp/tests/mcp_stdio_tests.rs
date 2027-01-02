@@ -490,9 +490,26 @@ fn test_mcp_stdio_concurrent_dispatch_no_head_of_line_blocking() {
 fn test_mcp_stdio_fast_mcp_mode() {
     let bin = env!("CARGO_BIN_EXE_quantummath-mcp");
     let data_dir = std::env::temp_dir().join(format!("qmath_fast_cfg_{}", std::process::id()));
+    let new_data_dir = std::env::temp_dir().join(format!("qmath_fast_cfg2_{}", std::process::id()));
+    let plot_dir = std::env::temp_dir().join(format!("qmath_fast_plot_{}", std::process::id()));
+    let plugin_root = std::env::temp_dir().join(format!("qmath_fast_plug_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = std::fs::remove_dir_all(&new_data_dir);
+    let _ = std::fs::remove_dir_all(&plot_dir);
+    let _ = std::fs::remove_dir_all(&plugin_root);
+    std::fs::create_dir_all(&plugin_root).unwrap();
+    std::fs::write(
+        plugin_root.join("mcp_config.json"),
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": { "quantummath-fast": { "command": bin, "args": ["--fast-mcp"] } }
+        })).unwrap(),
+    ).unwrap();
     let mut child = Command::new(bin)
-        .args(["--fast-mcp", &format!("--data-dir={}", data_dir.display())])
+        .args([
+            "--fast-mcp",
+            &format!("--plugin-root={}", plugin_root.display()),
+            &format!("--data-dir={}", data_dir.display()),
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -546,18 +563,50 @@ fn test_mcp_stdio_fast_mcp_mode() {
     assert_eq!(ui_read["result"]["contents"][0]["mimeType"], "text/html;profile=mcp-app");
     assert!(ui_read["result"]["contents"][0]["text"].as_str().unwrap().contains("<!DOCTYPE html>"));
 
+    let bad_save = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 91,
+        "method": "tools/call",
+        "params": {
+            "name": "qm_app_save_config",
+            "arguments": { "config": { "binary_path": "Z:\\__nonexistent__\\quantummath-mcp.exe" } }
+        }
+    }));
+    assert_eq!(bad_save["result"]["isError"], true);
+
     let cfg_save = send(&mut stdin, &mut reader, json!({
         "jsonrpc": "2.0",
         "id": 9,
         "method": "tools/call",
         "params": {
             "name": "qm_app_save_config",
-            "arguments": { "config": { "default_timeout_ms": 14000, "cache_max_entries": 128 } }
+            "arguments": {
+                "config": {
+                    "binary_path": bin,
+                    "data_dir": new_data_dir.display().to_string(),
+                    "plot_output_dir": plot_dir.display().to_string(),
+                    "default_timeout_ms": 14000,
+                    "cache_max_entries": 128
+                }
+            }
         }
     }));
     assert_eq!(cfg_save["result"]["structuredContent"]["persisted"], true);
+    assert_eq!(cfg_save["result"]["structuredContent"]["mcp_config_updated"], true);
     assert_eq!(cfg_save["result"]["structuredContent"]["config"]["default_timeout_ms"], 14000);
-    assert!(data_dir.join("fast_config.json").is_file());
+    assert!(new_data_dir.join("fast_config.json").is_file());
+    let synced_mcp: Value = serde_json::from_str(&std::fs::read_to_string(plugin_root.join("mcp_config.json")).unwrap()).unwrap();
+    assert_eq!(synced_mcp["mcpServers"]["quantummath-fast"]["command"], bin);
+    assert_eq!(synced_mcp["mcpServers"]["quantummath-fast"]["env"]["QMATH_PLOT_DIR"], plot_dir.display().to_string());
+
+    let browse = send(&mut stdin, &mut reader, json!({
+        "jsonrpc": "2.0",
+        "id": 92,
+        "method": "tools/call",
+        "params": { "name": "qm_app_action", "arguments": { "action": "browse_fs", "path": "", "kind": "dir" } }
+    }));
+    assert_eq!(browse["result"]["isError"], false);
+    assert!(!browse["result"]["structuredContent"]["action_result"]["entries"].as_array().unwrap().is_empty());
 
     let cfg_open = send(&mut stdin, &mut reader, json!({
         "jsonrpc": "2.0",
@@ -625,5 +674,8 @@ fn test_mcp_stdio_fast_mcp_mode() {
     drop(stdin);
     let status = child.wait().expect("wait --fast-mcp");
     let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = std::fs::remove_dir_all(&new_data_dir);
+    let _ = std::fs::remove_dir_all(&plot_dir);
+    let _ = std::fs::remove_dir_all(&plugin_root);
     assert!(status.success(), "expected clean exit 0, got {status}");
 }

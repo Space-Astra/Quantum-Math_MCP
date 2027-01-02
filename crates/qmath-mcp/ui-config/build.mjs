@@ -72,7 +72,7 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 .wrap {
-  max-width: 920px;
+  max-width: 940px;
   margin: 0 auto;
   padding: 16px;
   display: flex;
@@ -90,11 +90,7 @@ html, body {
   border: 1px solid var(--border);
   border-radius: 12px;
 }
-.hero-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
+.hero-title { display: flex; align-items: center; gap: 10px; }
 .logo {
   width: 34px;
   height: 34px;
@@ -107,26 +103,18 @@ html, body {
   font-size: 15px;
   flex-shrink: 0;
 }
-.hero h1 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-.hero .sub {
-  color: var(--fg-secondary);
-  font-size: 12px;
-  margin-top: 2px;
-}
+.hero h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
+.hero .sub { color: var(--fg-secondary); font-size: 12px; margin-top: 2px; }
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
+  gap: 5px;
+  padding: 3px 9px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 550;
   border: 1px solid transparent;
+  white-space: nowrap;
 }
 .badge-ok { background: var(--bg-success); color: var(--fg-success); border-color: color-mix(in srgb, var(--fg-success) 25%, transparent); }
 .badge-warn { background: var(--bg-warning); color: var(--fg-warning); border-color: color-mix(in srgb, var(--fg-warning) 25%, transparent); }
@@ -142,23 +130,9 @@ html, body {
   flex-direction: column;
   gap: 12px;
 }
-.card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.card-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-}
-.stats-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
-  gap: 8px;
-}
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.card-head h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px; }
 .stat {
   background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
@@ -168,26 +142,15 @@ html, body {
 .stat .k { color: var(--fg-secondary); font-size: 11px; }
 .stat .v { font-size: 16px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .stat .v.mono { font-family: var(--mono); font-size: 13px; }
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-}
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.field { display: flex; flex-direction: column; gap: 4px; }
 .field.full { grid-column: 1 / -1; }
-.field label {
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--fg-secondary);
-}
-.field .hint {
-  font-size: 11px;
-  color: var(--fg-tertiary);
-}
+.label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.field label { font-size: 12px; font-weight: 550; color: var(--fg-secondary); }
+.field .hint { font-size: 11px; color: var(--fg-tertiary); }
+.path-row { display: flex; align-items: center; gap: 6px; }
+.path-row input { flex: 1; min-width: 0; }
+.path-row button { flex-shrink: 0; padding: 6px 10px; }
 input[type="text"], input[type="number"], textarea {
   width: 100%;
   padding: 7px 10px;
@@ -217,18 +180,8 @@ input:focus, textarea:focus {
 }
 .switch-row label { font-weight: 550; color: var(--fg-primary); cursor: pointer; }
 .switch-row small { display: block; color: var(--fg-secondary); font-size: 11px; font-weight: 400; }
-.switch {
-  width: 18px;
-  height: 18px;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-.btn-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
+.switch { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+.btn-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 button {
   appearance: none;
   border: 1px solid var(--border);
@@ -245,21 +198,9 @@ button {
 button:hover:not(:disabled) { opacity: 0.88; }
 button:active:not(:disabled) { transform: translateY(1px); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
-button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
-.presets {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.preset {
-  font-size: 11px;
-  padding: 4px 8px;
-  border-radius: 6px;
-}
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.presets { display: flex; gap: 6px; flex-wrap: wrap; }
+.preset { font-size: 11px; padding: 4px 8px; border-radius: 6px; }
 .output {
   background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
@@ -272,17 +213,8 @@ button.primary {
   margin: 0;
 }
 .output.empty { display: none; }
-.lean-pills {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.meta-line {
-  font-size: 11px;
-  color: var(--fg-tertiary);
-  font-family: var(--mono);
-  word-break: break-all;
-}
+.lean-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.meta-line { font-size: 11px; color: var(--fg-tertiary); font-family: var(--mono); word-break: break-all; }
 .toast {
   position: sticky;
   bottom: 10px;
@@ -294,10 +226,68 @@ button.primary {
   background: var(--bg-card);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14);
   display: none;
+  z-index: 20;
 }
 .toast.show { display: block; }
 .toast.ok { color: var(--fg-success); background: var(--bg-success); border-color: color-mix(in srgb, var(--fg-success) 30%, transparent); }
 .toast.err { color: var(--fg-danger); background: var(--bg-danger); border-color: color-mix(in srgb, var(--fg-danger) 30%, transparent); }
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 50;
+}
+.modal-backdrop.show { display: flex; }
+.modal {
+  width: 100%;
+  max-width: 640px;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.modal-head h3 { margin: 0; font-size: 14px; font-weight: 650; }
+.drives { display: flex; gap: 6px; flex-wrap: wrap; }
+.fs-list {
+  flex: 1;
+  min-height: 220px;
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fs-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.fs-item:hover { background: var(--bg-subtle); border-color: var(--border-subtle); }
+.fs-item .sz { color: var(--fg-tertiary); font-size: 11px; flex-shrink: 0; }
+.modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 `.trim()
 
 const html = `<!DOCTYPE html>
@@ -343,11 +333,57 @@ const html = `<!DOCTYPE html>
 
   <section class="card">
     <div class="card-head">
-      <h2>MCP 服务核心配置</h2>
+      <h2>文件与路径配置</h2>
       <div class="btn-row">
         <button id="btn-reset" type="button">恢复默认</button>
-        <button id="btn-save" class="primary" type="button">保存并立即生效</button>
+        <button id="btn-save" class="primary" type="button">保存并应用</button>
       </div>
+    </div>
+    <div class="form-grid">
+      <div class="field full">
+        <div class="label-row">
+          <label for="cfg-binary-path">MCP 可执行文件地址 (<code>quantummath-mcp.exe</code>)</label>
+          <span id="chk-binary-path" class="badge badge-info">检测中</span>
+        </div>
+        <div class="path-row">
+          <input id="cfg-binary-path" type="text" placeholder="F:\\QuantumMath-MCP\\target\\release\\quantummath-mcp.exe" />
+          <button type="button" data-browse="cfg-binary-path" data-kind="file" data-ext=".exe" data-title="选择 quantummath-mcp 可执行文件">浏览…</button>
+        </div>
+        <div class="hint">保存时校验文件存在后写入插件 <code>mcp_config.json</code>；更换后刷新 MCP 服务生效。</div>
+      </div>
+
+      <div class="field full">
+        <div class="label-row">
+          <label for="cfg-data-dir">配置与数据目录 (<code>fast_config.json</code>)</label>
+          <span id="chk-data-dir" class="badge badge-info">检测中</span>
+        </div>
+        <div class="path-row">
+          <input id="cfg-data-dir" type="text" placeholder="留空使用默认 ${'${PLUGIN_DATA}'}" />
+          <button type="button" data-browse="cfg-data-dir" data-kind="dir" data-title="选择配置与数据目录">浏览…</button>
+          <button id="btn-data-default" type="button">默认</button>
+        </div>
+        <div class="hint">留空则使用插件默认持久化目录；更改后自动创建目录并写入 <code>mcp_config.json</code>。</div>
+      </div>
+
+      <div class="field full">
+        <div class="label-row">
+          <label for="cfg-plot-dir">绘图输出目录 (<code>math_plot</code>)</label>
+          <span id="chk-plot-dir" class="badge badge-info">检测中</span>
+        </div>
+        <div class="path-row">
+          <input id="cfg-plot-dir" type="text" placeholder="留空使用 QMATH_PLOT_DIR 或 plots_output" />
+          <button type="button" data-browse="cfg-plot-dir" data-kind="dir" data-title="选择绘图输出目录">浏览…</button>
+        </div>
+        <div class="hint">保存后<strong>立即生效</strong>（无需重启），同时同步写入 <code>mcp_config.json</code> 环境变量。</div>
+      </div>
+    </div>
+    <div id="cfg-path" class="meta-line">配置文件：-</div>
+    <div id="mcp-cfg-path" class="meta-line">插件 mcp_config.json：-</div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>MCP 服务核心参数</h2>
     </div>
     <div class="form-grid">
       <div class="field">
@@ -378,7 +414,6 @@ const html = `<!DOCTYPE html>
         <input id="cfg-compact" class="switch" type="checkbox" />
       </div>
     </div>
-    <div id="cfg-path" class="meta-line">配置文件：-</div>
   </section>
 
   <section class="card">
@@ -394,21 +429,45 @@ const html = `<!DOCTYPE html>
       <span id="pill-elan" class="badge badge-warn">elan: 探测中</span>
     </div>
     <div class="form-grid">
-      <div class="field">
-        <label for="cfg-lean-bin">lean 可执行文件路径（可选）</label>
-        <input id="cfg-lean-bin" type="text" placeholder="留空自动探测 PATH / ~/.elan/bin" />
+      <div class="field full">
+        <div class="label-row">
+          <label for="cfg-lean-bin">lean 可执行文件路径（可选）</label>
+          <span id="chk-lean-bin" class="badge badge-info">自动探测</span>
+        </div>
+        <div class="path-row">
+          <input id="cfg-lean-bin" type="text" placeholder="留空自动探测 PATH / ~/.elan/bin" />
+          <button type="button" data-browse="cfg-lean-bin" data-kind="file" data-ext=".exe" data-title="选择 lean 可执行文件">浏览…</button>
+        </div>
       </div>
-      <div class="field">
-        <label for="cfg-lake-bin">lake 可执行文件路径（可选）</label>
-        <input id="cfg-lake-bin" type="text" placeholder="留空自动探测 PATH / ~/.elan/bin" />
+      <div class="field full">
+        <div class="label-row">
+          <label for="cfg-lake-bin">lake 可执行文件路径（可选）</label>
+          <span id="chk-lake-bin" class="badge badge-info">自动探测</span>
+        </div>
+        <div class="path-row">
+          <input id="cfg-lake-bin" type="text" placeholder="留空自动探测 PATH / ~/.elan/bin" />
+          <button type="button" data-browse="cfg-lake-bin" data-kind="file" data-ext=".exe" data-title="选择 lake 可执行文件">浏览…</button>
+        </div>
       </div>
-      <div class="field">
-        <label for="cfg-elan-bin">elan 可执行文件路径（可选）</label>
-        <input id="cfg-elan-bin" type="text" placeholder="留空自动探测 PATH / ~/.elan/bin" />
+      <div class="field full">
+        <div class="label-row">
+          <label for="cfg-elan-bin">elan 可执行文件路径（可选）</label>
+          <span id="chk-elan-bin" class="badge badge-info">自动探测</span>
+        </div>
+        <div class="path-row">
+          <input id="cfg-elan-bin" type="text" placeholder="留空自动探测 PATH / ~/.elan/bin" />
+          <button type="button" data-browse="cfg-elan-bin" data-kind="file" data-ext=".exe" data-title="选择 elan 可执行文件">浏览…</button>
+        </div>
       </div>
-      <div class="field">
-        <label for="cfg-project-dir">默认 Lake 工程目录（可选）</label>
-        <input id="cfg-project-dir" type="text" placeholder="包含 lakefile.toml / lakefile.lean 的目录" />
+      <div class="field full">
+        <div class="label-row">
+          <label for="cfg-project-dir">默认 Lake 工程目录（可选）</label>
+          <span id="chk-project-dir" class="badge badge-info">未设置</span>
+        </div>
+        <div class="path-row">
+          <input id="cfg-project-dir" type="text" placeholder="包含 lakefile.toml / lakefile.lean 的目录" />
+          <button type="button" data-browse="cfg-project-dir" data-kind="dir" data-title="选择默认 Lake 工程目录">浏览…</button>
+        </div>
       </div>
     </div>
     <pre id="lean-hint" class="output empty"></pre>
@@ -433,6 +492,29 @@ const html = `<!DOCTYPE html>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </div>
+
+<div id="fs-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="fs-title">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="fs-title">选择路径</h3>
+      <button id="fs-close" type="button">关闭</button>
+    </div>
+    <div id="fs-drives" class="drives"></div>
+    <div class="path-row">
+      <button id="fs-up" type="button">↑ 上一级</button>
+      <input id="fs-cur" type="text" placeholder="输入目录路径后点击跳转" />
+      <button id="fs-go" type="button">跳转</button>
+    </div>
+    <div id="fs-list" class="fs-list"></div>
+    <div class="modal-foot">
+      <span id="fs-hint" class="meta-line"></span>
+      <div class="btn-row">
+        <button id="fs-select-dir" class="primary" type="button">选择当前目录</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>${safeJs}</script>
 </body>
 </html>

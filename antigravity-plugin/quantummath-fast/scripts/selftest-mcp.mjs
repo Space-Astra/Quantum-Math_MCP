@@ -14,7 +14,7 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import readline from 'node:readline'
@@ -24,8 +24,16 @@ const BIN_PATH = process.env.QMATH_BIN || 'F:\\QuantumMath-MCP\\target\\release\
 async function main() {
   assert.ok(existsSync(BIN_PATH), `Binary not found: ${BIN_PATH}`)
   const dataDir = mkdtempSync(join(tmpdir(), 'qmath-fast-cfg-'))
+  const newDataDir = mkdtempSync(join(tmpdir(), 'qmath-fast-data2-'))
+  const plotDir = mkdtempSync(join(tmpdir(), 'qmath-fast-plots-'))
+  const pluginRoot = mkdtempSync(join(tmpdir(), 'qmath-fast-plugin-'))
+  writeFileSync(
+    join(pluginRoot, 'mcp_config.json'),
+    JSON.stringify({ mcpServers: { 'quantummath-fast': { command: BIN_PATH, args: ['--fast-mcp'] } } }, null, 2),
+    'utf8',
+  )
 
-  const child = spawn(BIN_PATH, ['--fast-mcp', `--data-dir=${dataDir}`], {
+  const child = spawn(BIN_PATH, ['--fast-mcp', `--plugin-root=${pluginRoot}`, `--data-dir=${dataDir}`], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, QMATH_WORKERS: '4' },
     windowsHide: true,
@@ -104,25 +112,56 @@ async function main() {
     assert.ok(appRes.result.contents[0].text.includes('<!DOCTYPE html>'))
     console.log(`OK   tools/list (model=${modelTools.join(',')}; appOnly=${appOnlyTools.join(',')}), resources=${resList.result.resources.length}`)
 
-    // 1b. MCP App config open, save & persist, probe_lean, test_eval
+    // 1b. MCP App config open, path editing & mcp_config.json sync, browse_fs, invalid-path guard, probe_lean, test_eval
     const cfgOpen = await rpc('tools/call', { name: 'qm_config', arguments: {} })
     assert.equal(cfgOpen.result.isError, false)
     assert.ok(cfgOpen.result.structuredContent?.config)
+    assert.ok(cfgOpen.result.structuredContent?.path_checks?.binary_path?.is_file)
+
+    const badSave = await rpc('tools/call', {
+      name: 'qm_app_save_config',
+      arguments: { config: { binary_path: 'Z:\\__nonexistent__\\quantummath-mcp.exe' } },
+    })
+    assert.equal(badSave.result.isError, true, 'non-existent binary_path must be rejected')
+
     const cfgSave = await rpc('tools/call', {
       name: 'qm_app_save_config',
-      arguments: { config: { default_timeout_ms: 12345, cache_max_entries: 128, compact_default: true } },
+      arguments: {
+        config: {
+          binary_path: BIN_PATH,
+          data_dir: newDataDir,
+          plot_output_dir: plotDir,
+          default_timeout_ms: 12345,
+          cache_max_entries: 128,
+          compact_default: true,
+        },
+      },
     })
-    assert.equal(cfgSave.result.isError, false)
+    assert.equal(cfgSave.result.isError, false, JSON.stringify(cfgSave))
     assert.equal(cfgSave.result.structuredContent.persisted, true)
+    assert.equal(cfgSave.result.structuredContent.mcp_config_updated, true)
     assert.equal(cfgSave.result.structuredContent.config.default_timeout_ms, 12345)
-    const persistedJson = JSON.parse(readFileSync(join(dataDir, 'fast_config.json'), 'utf8'))
+    const persistedJson = JSON.parse(readFileSync(join(newDataDir, 'fast_config.json'), 'utf8'))
     assert.equal(persistedJson.default_timeout_ms, 12345)
-    assert.equal(persistedJson.cache_max_entries, 128)
+    assert.equal(persistedJson.plot_output_dir, plotDir)
+    const syncedMcp = JSON.parse(readFileSync(join(pluginRoot, 'mcp_config.json'), 'utf8'))
+    assert.equal(syncedMcp.mcpServers['quantummath-fast'].command, BIN_PATH)
+    assert.ok(syncedMcp.mcpServers['quantummath-fast'].args.includes(`--data-dir=${newDataDir}`))
+    assert.equal(syncedMcp.mcpServers['quantummath-fast'].env.QMATH_PLOT_DIR, plotDir)
+
+    const actBrowse = await rpc('tools/call', {
+      name: 'qm_app_action',
+      arguments: { action: 'browse_fs', path: '', kind: 'dir' },
+    })
+    assert.equal(actBrowse.result.isError, false)
+    assert.ok(actBrowse.result.structuredContent.action_result.drives.length >= 1)
+    assert.ok(actBrowse.result.structuredContent.action_result.entries.length >= 1)
+
     const actEval = await rpc('tools/call', {
       name: 'qm_app_action',
       arguments: { action: 'test_eval', expression: '__LIMIT_SINX__' },
     })
-    assert.equal(actEval.result.isError, false)
+    assert.equal(actEval.result.result?.isError ?? actEval.result.isError, false)
     assert.equal(actEval.result.structuredContent.action_result.exact, '1')
     const actProbe = await rpc('tools/call', {
       name: 'qm_app_action',
@@ -130,7 +169,7 @@ async function main() {
     })
     assert.equal(actProbe.result.isError, false)
     assert.equal(typeof actProbe.result.structuredContent.lean_status.lean_available, 'boolean')
-    console.log('OK   MCP App config UI (qm_config, qm_app_save_config persisted, probe_lean, test_eval)')
+    console.log('OK   MCP App paths & FS browser (sync mcp_config.json, invalid-path guard, browse_fs, probe_lean, test_eval)')
 
     // 2. qm_eval miss -> LRU cache hit
     const r1 = (await callTool('qm_eval', { expression: 'Integrate[Sin[x]^2, {x, 0, Pi}]' })).data
@@ -321,7 +360,9 @@ async function main() {
     console.log('\nALL ANTIGRAVITY QUANTUMMATH-FAST MCP SELFTESTS PASSED!')
   } finally {
     rl.close()
-    rmSync(dataDir, { recursive: true, force: true })
+    for (const d of [dataDir, newDataDir, plotDir, pluginRoot]) {
+      rmSync(d, { recursive: true, force: true })
+    }
     try {
       child.stdin.end()
     } catch {

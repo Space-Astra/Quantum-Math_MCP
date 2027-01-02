@@ -11,6 +11,7 @@
           defaultTimeoutMs: 10000
           eagerWarmup: false
           idleShutdownMs: 300000
+          plotOutputDir: ''
         cacheAndTokens:
           compactDefault: true
           cacheMaxEntries: 256
